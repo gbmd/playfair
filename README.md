@@ -22,6 +22,8 @@ being generalised from the Loewe klang to Play-Fi devices of other brands.
 | Brand | Model | Status | Notes |
 | --- | --- | --- | --- |
 | Loewe | klang mr3 | ✅ Tested | Reference device; all features verified |
+| Loewe | klang mr1 | ✅ Tested | |
+| Loewe | klang mr5 | ✅ Tested | |
 | Loewe | klang (other models) | 🟡 Expected | Same platform as the mr3; reports welcome |
 | Philips | TAW6505 | 🟡 Expected | Same Play-Fi firmware as the klang; read queries verified, features not yet tested end to end. No preset buttons, so no presets |
 
@@ -85,6 +87,7 @@ master volume, with UPnP as fallback. See [AirPlay](#airplay) and
 | Play media, TTS and the media browser | Cast default media receiver, with DLNA push as fallback |
 | Auto discovery | SSDP. The speaker announces itself as a Phorus MediaRenderer |
 | Presets (favourites) | The presets stored on the speaker's buttons, as sources, in the media browser, as a sensor and in a dashboard card. Read and played over Play-Fi |
+| Multiroom groups | Join and unjoin speakers live with `media_player.join` and `unjoin`, and save Play-Fi speaker groups and Spotify groups. See [Groups](#groups) |
 | Play-Fi settings | Session state (available, paired, linked, updating), Chromecast built-in enabled, and (disabled by default) headphone/line input and crossover |
 | Firmware version sensors | Play-Fi firmware and (optional) Chromecast firmware, read from the speaker |
 | Firmware update available | Chromecast built-in update flag from the device's setup info |
@@ -138,6 +141,10 @@ exposes the following:
 - `airplay_session`: true while an AirPlay sender is connected, even when paused.
 - `playfi_source`: the source the speaker reports in its Play-Fi broadcast, such as `airplay_media`.
 - `spotify_entity`: the Spotify entity being mirrored during Spotify Connect playback.
+- `playfi_groups` and `spotify_groups`: the names of the saved speaker groups
+  and Spotify groups the speaker holds. See [Groups](#groups).
+- `power_sleep_mode`: the speaker's Power Sleep Timer (`true` or `false`), or
+  `null` on a speaker without one. It was `null` on every model tested so far.
 - `upnp_transport_state`, `cast_app_id` and `cast_connected`: these help with troubleshooting.
 
 ### Presets
@@ -455,6 +462,87 @@ change can take up to about 30 seconds to show.
 
 Cast and UPnP sessions on the speaker take priority over both.
 
+## Groups
+
+### Live groups
+
+Any speaker that is playing can lead a group. Join others to it with Home
+Assistant's standard action, and they play the same stream in sync, Loewe and
+Philips mixed:
+
+```yaml
+action: media_player.join
+target:
+  entity_id: media_player.living_room   # the leader, already playing
+data:
+  group_members:
+    - media_player.kitchen
+    - media_player.hallway
+```
+
+`media_player.unjoin` on a member takes it out of the group; on the leader it
+unlinks every member. `group_members` lists the group, leader first, on the
+leader and on every member.
+
+- The leader has to be playing (Spotify Connect, AirPlay, a preset and so on).
+  A speaker with nothing playing refuses the join.
+- A member takes 10 to 40 seconds to start playing.
+- A speaker that is a member cannot lead; join to its leader instead.
+
+### Saved groups
+
+The integration also saves the same groups the Play-Fi app does. There are two
+kinds, and only one of them plays together:
+
+- A **speaker group** is a saved selection for the Play-Fi app. Saving one
+  links nothing, and the members do not follow what the leader plays.
+- A **Spotify group** shows up in the Spotify app as one speaker. Cast to it
+  from Spotify and it plays on every member.
+
+Target the speaker that should lead the group and list the others:
+
+```yaml
+action: playfair.create_group
+target:
+  entity_id: media_player.living_room
+data:
+  name: Downstairs
+  members:
+    - media_player.kitchen
+    - media_player.hallway
+  spotify: true   # false (the default) saves a speaker group
+```
+
+```yaml
+action: playfair.delete_group
+target:
+  entity_id: media_player.living_room
+data:
+  name: Downstairs
+  spotify: true
+```
+
+`delete_group` removes the group from every speaker that still holds it, also
+the copies the Play-Fi app leaves on members. Each speaker's `playfi_groups`
+and `spotify_groups` attributes show which groups it holds.
+
+To change who is in a Spotify group, run `create_group` again with the new
+list; speakers left out are removed from it. Then cast to the group again
+**from the Spotify app**. Spotify keeps the old line-up until you do, and
+starting the group from Home Assistant (`select_source` on the Spotify media
+player) did not bring in new members in testing.
+
+Tested on Loewe klang mr1, mr3 and mr5 and a Philips TAW6505, mixed in one
+group. Things to know:
+
+- A speaker that has just been added may only join after a re-cast from the
+  Spotify app. The Philips needed this the first time.
+- On one mr3, a Spotify group it led stayed silent while Home Assistant showed
+  it playing. If a group stays silent, make another speaker the leader.
+- Music Assistant can take the speakers over while you try groups out (for
+  example a Music Assistant sync group, or automations that start music). Stop
+  it and pause those automations while testing.
+
 ## Limitations
 
 - **Other Play-Fi services.** Streams started from the Play-Fi app (Tidal,
@@ -469,9 +557,10 @@ Cast and UPnP sessions on the speaker take priority over both.
 - **Linked speakers on a preset are information only.** Playing a preset
   does not group the speakers saved with it; group playback is left to
   something like Music Assistant.
-- **Grouping and zones**, **input switching** and **EQ** have no usable
-  local API (group commands are acknowledged but have no confirmed effect),
-  so they are not supported.
+- **Members show as idle.** A linked member plays the leader's stream, but
+  its own media player still shows idle; look at the leader for what plays.
+- **Zones**, **input switching** and **EQ** have no usable local API, so they
+  are not supported.
 - **Shuffle and repeat** for Spotify Connect and other Play-Fi services only
   appear when the speaker advertises those controls for the session.
 - **UPnP volume** on this firmware is a per-session DLNA value that the speaker

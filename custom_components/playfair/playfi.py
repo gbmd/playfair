@@ -23,6 +23,7 @@ import contextlib
 import functools
 import hashlib
 import html
+import re
 import struct
 from dataclasses import dataclass, field
 from xml.etree import ElementTree as ET
@@ -52,8 +53,17 @@ QUERY_CAST_INFO = 80
 QUERY_GROUP_ADD = 8
 QUERY_GROUP_REMOVE = 9
 QUERY_GROUP_EDIT = 10
+QUERY_GROUP_DELETE = 12
+QUERY_SERVICE_GROUP_ADD = 18
+QUERY_SERVICE_GROUP_REMOVE = 19
 QUERY_REMOTE_LINK = 32
 QUERY_REMOTE_UNLINK = 33
+# The service type of a Spotify group (service group queries 18 and 19).
+SERVICE_TYPE_SPOTIFY = "servicetype-spotify-connect"
+# Bits of the announce's capability mask (<redist>): the speaker has the
+# Power Sleep Timer (switch off after a period of non-use), and it is on.
+CAPABILITY_SLEEP_MODE = 37
+CAPABILITY_SLEEP_MODE_ON = 38
 # What the debug action may send: the status read and the group and link
 # queries under investigation. Nothing known to disrupt a speaker (24, 76).
 DEBUG_QUERIES = frozenset(
@@ -82,6 +92,16 @@ SAFE_QUERIES = frozenset(
         QUERY_PRESET_PLAY,
         QUERY_CROSSOVER,
         QUERY_CAST_INFO,
+        # Saved groups: these edit the stored group definitions the Play-Fi
+        # app shows; they do not link speakers on their own.
+        QUERY_GROUP_ADD,
+        QUERY_GROUP_DELETE,
+        QUERY_SERVICE_GROUP_ADD,
+        QUERY_SERVICE_GROUP_REMOVE,
+        # Live multiroom link: sent to the leader while it plays, naming the
+        # member to link or unlink (verified on Loewe and Philips units).
+        QUERY_REMOTE_LINK,
+        QUERY_REMOTE_UNLINK,
     }
 )
 
@@ -770,6 +790,83 @@ def join_list(values: list[str] | tuple[str, ...]) -> str:
     return ":".join(str(v) for v in values)
 
 
+@dataclass(frozen=True)
+class PlayFiGroup:
+    """A saved speaker or Spotify group, as a speaker announces it."""
+
+    name: str
+    # The leader's Play-Fi id; None (or "0") on members that are not told.
+    leader: str | None = None
+    # Spotify groups list every member's Play-Fi id.
+    members: tuple[str, ...] = ()
+
+
+_PLAYFI_ID = re.compile(r"[0-9a-f]{12}")
+
+
+def playfi_id(udn: str | None) -> str | None:
+    """A speaker's 12-character Play-Fi id: the tail of its UPnP UDN."""
+    tail = (udn or "").lower().removeprefix("uuid:").rsplit("-", 1)[-1]
+    return tail if _PLAYFI_ID.fullmatch(tail) else None
+
+
+def group_command(query: int, device_id: str, name: str, *, leader: str = "") -> str:
+    """A saved speaker group document (8 add, 12 delete) for one member.
+
+    It goes to each member with that member's own Play-Fi id.
+    """
+    body = (
+        _field("name", name)
+        + _field("oldname", name)
+        + _field("channel", "")
+        + _field("leader", leader)
+    )
+    return query_command(query, f"{_field('deviceid', device_id)}<group>{body}</group>")
+
+
+def service_group_command(
+    query: int, device_id: str, name: str, leader: str, members: list[str]
+) -> str:
+    """A Spotify group document (18 add, 19 remove) for one member.
+
+    Like :func:`group_command` it goes to each member, and lists all of them.
+    """
+    body = (
+        _field("name", name)
+        + _field("oldname", "")
+        + _field("servicetype", SERVICE_TYPE_SPOTIFY)
+        + _field("leaderid", leader)
+        + "".join(_field(f"deviceid-{i:03d}", m) for i, m in enumerate(members))
+    )
+    return query_command(
+        query, f"{_field('deviceid', device_id)}<servicegroup>{body}</servicegroup>"
+    )
+
+
+def remote_link_command(device_id: str) -> str:
+    """Link a member to the speaker this goes to, which must be playing.
+
+    The member's id has to sit inside ``<remotelink>``: a bare ``<deviceid>``
+    is also answered ``granted`` but links nothing. The member joins within
+    about 10 to 40 seconds.
+    """
+    return query_command(
+        QUERY_REMOTE_LINK, f"<remotelink>{_field('deviceid', device_id)}</remotelink>"
+    )
+
+
+def remote_unlink_command(device_id: str) -> str:
+    """Unlink a member from the speaker this goes to (its leader).
+
+    As with linking, the id goes inside ``<remoteunlink>``: with a bare
+    ``<deviceid>`` the leader ignores the id and drops its latest member.
+    """
+    return query_command(
+        QUERY_REMOTE_UNLINK,
+        f"<remoteunlink>{_field('deviceid', device_id)}</remoteunlink>",
+    )
+
+
 @dataclass
 class PlayFiState:
     """Now-playing state decoded from a speaker's announce broadcast."""
@@ -801,10 +898,23 @@ class PlayFiState:
     # button). Both empty on a speaker that is on its own.
     linked: str | None = None
     paired: str | None = None
+    # The capability mask (<redist>).
+    capabilities: int | None = None
+    # Saved groups this speaker is in, each kind possibly several.
+    groups: tuple[PlayFiGroup, ...] = ()
+    spotify_groups: tuple[PlayFiGroup, ...] = ()
 
     @property
     def playing(self) -> bool:
         return self.pstate == PSTATE_PLAYING
+
+    @property
+    def power_sleep_mode(self) -> bool | None:
+        """The Power Sleep Timer setting; None if the speaker has no such timer."""
+        caps = self.capabilities
+        if caps is None or not caps >> CAPABILITY_SLEEP_MODE & 1:
+            return None
+        return bool(caps >> CAPABILITY_SLEEP_MODE_ON & 1)
 
     @property
     def has_metadata(self) -> bool:
@@ -857,6 +967,20 @@ def airplay_image_url(state: PlayFiState, host: str, port: int) -> str | None:
     return f"http://{host}:{port}/images/airplay_media/{name}.jpg"
 
 
+def _group(node: ET.Element, leader_tag: str) -> PlayFiGroup | None:
+    name = _text(node, "name")
+    if not name:
+        return None
+    leader = (_text(node, leader_tag) or "").lower()
+    members = tuple(
+        value.lower()
+        for child in node
+        if child.tag.startswith("deviceid-")
+        and _PLAYFI_ID.fullmatch(value := (child.text or "").strip().lower())
+    )
+    return PlayFiGroup(name, leader if _PLAYFI_ID.fullmatch(leader) else None, members)
+
+
 def parse_announce(xml: str | bytes) -> PlayFiState | None:
     """Parse a speaker announce/status document into a :class:`PlayFiState`.
 
@@ -896,6 +1020,16 @@ def parse_announce(xml: str | bytes) -> PlayFiState | None:
         autopower=_text(payload, "autopower"),
         linked=(_text(payload, "linked") or "").lower() or None,
         paired=_text(payload, "paired") or None,
+        capabilities=_int(payload, "redist"),
+        groups=tuple(
+            g for node in payload.findall("group") if (g := _group(node, "leader"))
+        ),
+        spotify_groups=tuple(
+            g
+            for node in payload.findall("servicegroup")
+            if _text(node, "servicetype") == SERVICE_TYPE_SPOTIFY
+            and (g := _group(node, "leaderid"))
+        ),
         controls=controls,
         selected=selected,
     )

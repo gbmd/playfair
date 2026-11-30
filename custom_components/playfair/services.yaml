@@ -73,3 +73,40 @@ playfi_debug:
       selector:
         text:
           multiline: true
+create_group:
+  target:
+    entity:
+      integration: playfair
+      domain: media_player
+  fields:
+    name:
+      required: true
+      example: "Downstairs"
+      selector:
+        text:
+    members:
+      required: true
+      selector:
+        entity:
+          integration: playfair
+          domain: media_player
+          multiple: true
+    spotify:
+      default: false
+      selector:
+        boolean:
+delete_group:
+  target:
+    entity:
+      integration: playfair
+      domain: media_player
+  fields:
+    name:
+      required: true
+      example: "Downstairs"
+      selector:
+        text:
+    spotify:
+      default: false
+      selector:
+        boolean:

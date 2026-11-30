@@ -229,6 +229,33 @@ async def _async_command(host: str, document: str, element: str) -> None:
         raise PlayFiError(f"speaker replied {result}")
 
 
+async def async_send_group(host: str, document: str, element: str) -> None:
+    """Send a saved-group document; raise if the speaker denies it.
+
+    Some group commands (query 12) are acknowledged without a reply, so no
+    reply is not an error here.
+    """
+    docs = await _async_send(host, document)
+    result = playfi.reply_result(docs, element) if docs else None
+    if playfi.is_denied(result):
+        raise PlayFiError(f"speaker replied {result}")
+
+
+async def async_remote_link(host: str, device_id: str) -> None:
+    """Link a member to the leader at ``host``; raise if the leader denies it.
+
+    The leader denies a link while it has no session (nothing playing).
+    """
+    await _async_command(host, playfi.remote_link_command(device_id), "remotelink")
+
+
+async def async_remote_unlink(host: str, device_id: str) -> None:
+    """Unlink a member from the leader at ``host``."""
+    await _async_command(
+        host, playfi.remote_unlink_command(device_id), "remoteunlink"
+    )
+
+
 async def async_send_transport(host: str, code: int) -> None:
     """Send a transport-control command to the speaker."""
     await _async_command(host, playfi.transport_command(code), "transport")

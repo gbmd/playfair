@@ -15,7 +15,7 @@ AirPlay model `MR3_GC`, Play-Fi firmware `50871009` and Cast build
 | 7000/tcp | AirPlay 2, `/info` returns a binary plist | Model and firmware |
 | 10102/udp | Play-Fi state broadcast, about every 2 s | Now playing for the speaker's own sessions (AirPlay). Blowfish-encrypted XML, decrypted by the integration — see [PLAYFI_CONTROL.md](PLAYFI_CONTROL.md) |
 | 10113/tcp | Play-Fi control | Transport (play/pause/next/previous) and volume for the active session. Blowfish-encrypted XML |
-| 10109/tcp | Play-Fi app session (mutual TLS) | Used by the Play-Fi app, among other things for live multiroom groups. Needs a Phorus client certificate; not used by the integration. See [PLAYFI_CONTROL.md](PLAYFI_CONTROL.md#multiroom-grouping) |
+| 10109/tcp | Play-Fi app session (mutual TLS) | Used by the Play-Fi app. Not needed for live multiroom links (queries 32 and 33 on 10113). Needs a Phorus client certificate; not used by the integration. See [PLAYFI_CONTROL.md](PLAYFI_CONTROL.md#multiroom-grouping) |
 | 21100/tcp | Mutual TLS | Needs a Phorus client certificate; not used by the integration |
 | 10001, 101xx, 21002, 5002, 9000, 9013/tcp | Proprietary Play-Fi | Other binary channels, not used |
 

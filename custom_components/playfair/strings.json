@@ -181,6 +181,38 @@
           "description": "One Play-Fi API document containing a single query: 1, 8, 9, 10, 32 or 33."
         }
       }
+    },
+    "create_group": {
+      "name": "Create group",
+      "description": "Saves a group on the targeted speaker, which leads it, and on each member, as the Play-Fi app's settings do. A speaker group is a saved selection for the Play-Fi app; a Spotify group appears in Spotify as one speaker that plays on every member.",
+      "fields": {
+        "name": {
+          "name": "Name",
+          "description": "The group's name, as the Play-Fi app and Spotify show it."
+        },
+        "members": {
+          "name": "Members",
+          "description": "The other speakers in the group."
+        },
+        "spotify": {
+          "name": "Spotify group",
+          "description": "Create a Spotify group instead of a speaker group."
+        }
+      }
+    },
+    "delete_group": {
+      "name": "Delete group",
+      "description": "Deletes a saved group from every speaker that holds it. The Play-Fi app deletes a speaker group only on its leader, so copies can linger on the members; this removes them too.",
+      "fields": {
+        "name": {
+          "name": "Name",
+          "description": "The name of the group to delete."
+        },
+        "spotify": {
+          "name": "Spotify group",
+          "description": "Delete a Spotify group instead of a speaker group."
+        }
+      }
     }
   },
   "issues": {
