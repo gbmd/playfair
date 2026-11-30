@@ -241,6 +241,21 @@ async def async_send_group(host: str, document: str, element: str) -> None:
         raise PlayFiError(f"speaker replied {result}")
 
 
+async def async_remote_link(host: str, device_id: str) -> None:
+    """Link a member to the leader at ``host``; raise if the leader denies it.
+
+    The leader denies a link while it has no session (nothing playing).
+    """
+    await _async_command(host, playfi.remote_link_command(device_id), "remotelink")
+
+
+async def async_remote_unlink(host: str, device_id: str) -> None:
+    """Unlink a member from the leader at ``host``."""
+    await _async_command(
+        host, playfi.remote_unlink_command(device_id), "remoteunlink"
+    )
+
+
 async def async_send_transport(host: str, code: int) -> None:
     """Send a transport-control command to the speaker."""
     await _async_command(host, playfi.transport_command(code), "transport")

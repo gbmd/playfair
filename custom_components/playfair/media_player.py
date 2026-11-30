@@ -65,6 +65,8 @@ from .playfi_client import (
     async_debug_command,
     async_get_session_state,
     async_play_preset,
+    async_remote_link,
+    async_remote_unlink,
     async_save_preset,
     async_send_group,
     async_send_transport,
@@ -419,7 +421,8 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @property
     def supported_features(self) -> MediaPlayerEntityFeature:
-        features = self._session_features
+        # Any speaker can lead or join a live multiroom link.
+        features = self._session_features | MediaPlayerEntityFeature.GROUPING
         if self._presets:
             features |= MediaPlayerEntityFeature.SELECT_SOURCE
         return features
@@ -1004,6 +1007,95 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
         )
         await async_save_preset(self._rt.speaker.host, fields)
         await self.coordinator.async_reload_presets()
+
+    # ---- live multiroom link -------------------------------------------------
+
+    @staticmethod
+    def _announce(rt: PlayfairRuntimeData) -> PlayFiState | None:
+        return rt.coordinator.data.playfi if rt.coordinator.data else None
+
+    def _speaker_by_id(self, device_id: str) -> PlayfairRuntimeData | None:
+        return next(
+            (
+                rt
+                for rt in self._loaded_speakers()
+                if playfi.playfi_id(rt.device.udn) == device_id
+            ),
+            None,
+        )
+
+    def _entity_id(self, rt: PlayfairRuntimeData) -> str | None:
+        return er.async_get(self.hass).async_get_entity_id(
+            "media_player", DOMAIN, rt.device.udn
+        )
+
+    @property
+    def group_members(self) -> list[str] | None:
+        """The live group this speaker is in, leader first, from the broadcasts.
+
+        A member announces its leader's Play-Fi id in ``<linked>``; the leader
+        announces nothing, so its members are collected from their announces.
+        """
+        if self.hass is None or (own_id := playfi.playfi_id(self._rt.device.udn)) is None:
+            return None
+        pf = self._announce(self._rt)
+        leader_id = (pf.linked if pf else None) or own_id
+        speakers = self._loaded_speakers()
+        members = [
+            rt
+            for rt in speakers
+            if (p := self._announce(rt)) is not None and p.linked == leader_id
+        ]
+        if not members:
+            return []
+        leader = self._speaker_by_id(leader_id)
+        entity_ids = [self._entity_id(rt) for rt in [leader, *members] if rt is not None]
+        return [e for e in entity_ids if e]
+
+    async def async_join_players(self, group_members: list[str]) -> None:
+        """Link speakers to this one, which leads and must be playing."""
+        pf = self._announce(self._rt)
+        if pf is not None and pf.linked:
+            raise ServiceValidationError(
+                f"{self._rt.device.name} is itself linked to another speaker; "
+                "join the speakers to that leader instead"
+            )
+        for entity_id in dict.fromkeys(group_members):
+            rt = self._speaker_runtime(entity_id)
+            if rt is self._rt:
+                continue
+            try:
+                await async_remote_link(self._rt.speaker.host, self._group_id(rt))
+            except PlayFiError as err:
+                raise HomeAssistantError(
+                    f"{self._rt.device.name} refused to link {rt.device.name} "
+                    f"({err}). The leader has to be playing first."
+                ) from err
+
+    async def async_unjoin_player(self) -> None:
+        """Leave the live group, or, on a leader, unlink every member."""
+        own_id = self._group_id(self._rt)
+        pf = self._announce(self._rt)
+        if pf is not None and pf.linked:
+            leader = self._speaker_by_id(pf.linked)
+            if leader is None:
+                raise HomeAssistantError(
+                    f"The leader {pf.linked} is not a loaded Play-Fi speaker"
+                )
+            pairs = [(leader, own_id)]
+        else:
+            pairs = [
+                (self._rt, self._group_id(rt))
+                for rt in self._loaded_speakers()
+                if (p := self._announce(rt)) is not None and p.linked == own_id
+            ]
+        for leader, member_id in pairs:
+            try:
+                await async_remote_unlink(leader.speaker.host, member_id)
+            except PlayFiError as err:
+                raise HomeAssistantError(
+                    f"{leader.device.name} refused to unlink {member_id}: {err}"
+                ) from err
 
     async def async_playfi_debug(self, document: str) -> dict[str, Any]:
         """Send a status or group query to the speaker and return its reply."""

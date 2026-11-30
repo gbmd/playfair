@@ -98,6 +98,10 @@ SAFE_QUERIES = frozenset(
         QUERY_GROUP_DELETE,
         QUERY_SERVICE_GROUP_ADD,
         QUERY_SERVICE_GROUP_REMOVE,
+        # Live multiroom link: sent to the leader while it plays, naming the
+        # member to link or unlink (verified on Loewe and Philips units).
+        QUERY_REMOTE_LINK,
+        QUERY_REMOTE_UNLINK,
     }
 )
 
@@ -837,6 +841,23 @@ def service_group_command(
     return query_command(
         query, f"{_field('deviceid', device_id)}<servicegroup>{body}</servicegroup>"
     )
+
+
+def remote_link_command(device_id: str) -> str:
+    """Link a member to the speaker this goes to, which must be playing.
+
+    The member's id has to sit inside ``<remotelink>``: a bare ``<deviceid>``
+    is also answered ``granted`` but links nothing. The member joins within
+    about 10 to 40 seconds.
+    """
+    return query_command(
+        QUERY_REMOTE_LINK, f"<remotelink>{_field('deviceid', device_id)}</remotelink>"
+    )
+
+
+def remote_unlink_command(device_id: str) -> str:
+    """Unlink a member from the speaker this goes to (its leader)."""
+    return query_command(QUERY_REMOTE_UNLINK, _field("deviceid", device_id))
 
 
 @dataclass

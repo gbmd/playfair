@@ -147,10 +147,12 @@ def _other_entry(
     udn: str = OTHER_UDN,
     host: str = OTHER_HOST,
     object_id: str = "other",
+    linked: str | None = None,
 ) -> MockConfigEntry:
     """A further loaded speaker, carrying just what the group services read."""
     playfi_state = playfi.PlayFiState(
         device_id=playfi.playfi_id(udn),
+        linked=linked,
         groups=tuple(groups),
         spotify_groups=tuple(spotify_groups),
     )
