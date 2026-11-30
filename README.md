@@ -132,7 +132,7 @@ to add, and appear in the card picker.
 
 | Card | Shows |
 | --- | --- |
-| `custom:loewe-klang-player-card` | Cover art, transport controls, progress and volume |
+| `custom:loewe-klang-player-card` | Cover art, transport controls, progress, volume and a speakers panel for grouping |
 | `custom:loewe-klang-mini-card` | Compact now playing with play/pause, next and volume |
 | `custom:loewe-klang-status-card` | Source, Cast and AirPlay connections, and firmware |
 
@@ -142,7 +142,12 @@ entity: media_player.loewe_klang_mr3
 ```
 
 All three accept an optional `name`. The player and mini cards accept
-`show_volume: false`, and the player card accepts `show_progress: false`.
+`show_volume: false`, and the player card accepts `show_progress: false` and
+`show_speakers: false`.
+
+The player card's speakers button opens a panel for [groups](#groups): tick
+other klang speakers to play together (join and unjoin), see and delete the
+speaker's saved speaker and Spotify groups, and save a new group.
 Controls only appear when the current source supports them.
 
 ## AirPlay
@@ -234,6 +239,9 @@ data:
     - media_player.loewe_klang_mr5
   spotify: true
 ```
+
+The player card's speakers panel does all of this without any YAML (see
+[Dashboard cards](#dashboard-cards)).
 
 Both need the speakers' Play-Fi broadcasts, so the network requirements of
 [AirPlay](#airplay) apply. Saved groups were tested on a klang mr3. Join and
