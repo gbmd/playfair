@@ -588,6 +588,17 @@ class LoeweMediaPlayer(CoordinatorEntity[LoeweCoordinator], MediaPlayerEntity):
             "playfi_source": data.playfi.source if data.playfi else None,
             "playfi_groups": [g.name for g in pf.groups] if (pf := data.playfi) else [],
             "spotify_groups": [g.name for g in pf.spotify_groups] if pf else [],
+            "auto_standby": pf.autopower == "on" if pf and pf.autopower else None,
+            # Read-only: presets are saved and played with the speaker's buttons.
+            "presets": [
+                {
+                    "button": p.button,
+                    "name": p.name,
+                    "source": playfi.source_name(p.service) or p.service,
+                }
+                for p in data.presets
+            ],
+            "power_sleep_mode": pf.power_sleep_mode if pf else None,
         }
 
     # ---- grouping ------------------------------------------------------------

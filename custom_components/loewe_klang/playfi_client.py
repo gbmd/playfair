@@ -162,6 +162,51 @@ async def async_send_volume(host: str, device_id: str, volume: int, internal: in
     await _async_send(host, playfi.volume_command(device_id, volume, internal))
 
 
+# The speaker keeps the connection open after replying; a reply is complete
+# once no more data arrives for this long.
+_REPLY_IDLE = 0.4
+
+
+async def async_query(host: str, document: str) -> list[str]:
+    """Send a read and return every reply document.
+
+    Some reads (the preset store) answer with several documents.
+    """
+    frame = playfi.encode(document, PLAYFI_BLOWFISH_KEY)
+    try:
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(host, PLAYFI_CONTROL_PORT), _COMMAND_TIMEOUT
+        )
+    except (TimeoutError, OSError) as err:
+        raise PlayFiError(f"connect {host}:{PLAYFI_CONTROL_PORT}: {err}") from err
+    raw = b""
+    try:
+        writer.write(frame)
+        await writer.drain()
+        timeout = _COMMAND_TIMEOUT
+        while len(raw) < 65536:
+            try:
+                chunk = await asyncio.wait_for(reader.read(4096), timeout)
+            except TimeoutError:
+                break
+            if not chunk:
+                break
+            raw += chunk
+            timeout = _REPLY_IDLE
+    except OSError as err:
+        raise PlayFiError(f"{host}: {err}") from err
+    finally:
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except OSError:
+            pass
+    docs = playfi.decode_frames(raw, PLAYFI_BLOWFISH_KEY)
+    if not docs:
+        raise PlayFiError(f"{host} sent no reply")
+    return docs
+
+
 async def async_send_command(host: str, document: str) -> None:
     """Send a command and raise :class:`PlayFiError` unless it is granted."""
     status = playfi.reply_status(await _async_send(host, document))

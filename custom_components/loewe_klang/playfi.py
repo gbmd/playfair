@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import html
 import re
 import struct
 from dataclasses import dataclass, field
@@ -38,6 +39,15 @@ TRANSPORT_PLAY = 6
 TRANSPORT_PAUSE = 7
 
 # ``<query>`` ids that tag each request type.
+# Reads, safe to poll (verified on mr1, mr3 and mr5 by an issue reporter).
+QUERY_STATUS = 1
+QUERY_LINE_INPUT = 37
+QUERY_PRESETS = 60
+# Bits of the announce's capability mask (``<redist>``), from the app's
+# device model: the speaker has the Power Sleep Timer (turn off after
+# non-use), and it is on.
+CAPABILITY_SLEEP_MODE = 37
+CAPABILITY_SLEEP_MODE_ON = 38
 QUERY_TRANSPORT = 31
 QUERY_REMOTE_VOLUMES = 56
 # Saved speaker groups (Settings > Speaker Groups in the app).
@@ -346,6 +356,107 @@ def decode(raw: bytes, key: bytes) -> str | None:
     return plain[start:end + len(b"</api>")].decode("utf-8", "replace")
 
 
+def decode_frames(raw: bytes, key: bytes) -> list[str]:
+    """Decrypt every ``<api>`` document in a stream of back-to-back frames.
+
+    Each frame is ciphertext plus a ``\\n`` delimiter, so frames after the
+    first are not block aligned. Blocks are decrypted one at a time until one
+    closes the document; the delimiter after it starts the next frame.
+    """
+    cipher = _cipher(key)
+    docs: list[str] = []
+    plain = b""
+    pos = 0
+    while pos + 8 <= len(raw):
+        plain += cipher.decrypt(raw[pos : pos + 8])
+        pos += 8
+        end = plain.find(b"</api>")
+        if end == -1:
+            continue
+        begin = plain.find(b"<api>")
+        if begin != -1:
+            docs.append(plain[begin : end + 6].decode("utf-8", "replace"))
+        if pos < len(raw) and raw[pos : pos + 1] == b"\n":
+            pos += 1
+        plain = b""
+    return docs
+
+
+def query_command(query: int) -> str:
+    """Build a bare read query, such as ``QUERY_STATUS``."""
+    return f"<api>{_field('query', query)}</api>"
+
+
+def presets_command() -> str:
+    """Build the preset-store read. The speaker returns every preset anyway.
+
+    Presets can only be read. A klang mr3 accepted the play command (66) and
+    ignored it, and the Play-Fi app never sends it; presets are created and
+    played with the speaker's buttons.
+    """
+    return (
+        f"<api>{_field('query', QUERY_PRESETS)}<presetmanagement>"
+        f"{_field('index', 0)}{_field('count', 32)}</presetmanagement></api>"
+    )
+
+
+@dataclass(frozen=True)
+class Preset:
+    """A preset stored on the speaker, played with its physical button.
+
+    ``button`` is the preset's slot, which is the button it is on. ``name`` is
+    the playlist or station; the record's track fields only say what happened
+    to be playing when the preset was saved.
+    """
+
+    button: int | None
+    name: str
+    service: str | None
+
+
+def _unescape(text: str | None) -> str | None:
+    """Titles come escaped more than once; unescape until stable."""
+    if text is None:
+        return None
+    for _ in range(5):
+        decoded = html.unescape(text)
+        if decoded == text:
+            break
+        text = decoded
+    return text.strip() or None
+
+
+def parse_presets(docs: list[str]) -> tuple[Preset, ...]:
+    """Parse the replies to :func:`presets_command`.
+
+    Each preset comes in its own ``<presetmanagement>`` with its ``index`` in
+    the store and a ``<preset-NNN>`` record. A store without presets answers
+    ``denied``, which gives an empty result. Presets are returned in button
+    order.
+    """
+    found: list[tuple[int, Preset]] = []
+    for doc in docs:
+        try:
+            root = ET.fromstring(doc)
+        except ET.ParseError:
+            continue
+        for node in root.iter("presetmanagement"):
+            record = next((c for c in node if c.tag.startswith("preset-")), None)
+            index = _int(node, "index")
+            if record is None or index is None:
+                continue
+            button = _int(record, "id")
+            name = (
+                _unescape(_text(record, "stationid"))
+                or _unescape(_text(record, "album"))
+                or _unescape(_text(record, "trackname"))
+                or f"Preset {button if button is not None else index + 1}"
+            )
+            preset = Preset(button=button, name=name, service=_text(record, "service"))
+            found.append((button if button is not None else 1000 + index, preset))
+    return tuple(p for _, p in sorted(found, key=lambda item: item[0]))
+
+
 def _field(tag: str, value: str | int) -> str:
     return f"<{tag}>{escape(str(value))}</{tag}>"
 
@@ -465,6 +576,10 @@ class PlayFiState:
     volume: int | None = None
     firmware: str | None = None
     internal_volume: int | None = None
+    # Auto standby: the firmware treats "on" as enabled.
+    autopower: str | None = None
+    # Capability mask from <redist>.
+    capabilities: int | None = None
     controls: dict[str, bool] = field(default_factory=dict)
     # A speaker can be in several saved groups of each kind.
     groups: tuple[PlayFiGroup, ...] = ()
@@ -477,6 +592,14 @@ class PlayFiState:
     @property
     def playing(self) -> bool:
         return self.pstate == PSTATE_PLAYING
+
+    @property
+    def power_sleep_mode(self) -> bool | None:
+        """The app's Power Sleep Timer; None if the speaker lacks it."""
+        caps = self.capabilities
+        if caps is None or not caps >> CAPABILITY_SLEEP_MODE & 1:
+            return None
+        return bool(caps >> CAPABILITY_SLEEP_MODE_ON & 1)
 
     @property
     def has_metadata(self) -> bool:
@@ -567,6 +690,8 @@ def parse_announce(xml: str | bytes) -> PlayFiState | None:
     state = PlayFiState(
         device_id=_text(payload, "deviceid"),
         internal_volume=_int(payload, "vi"),
+        autopower=_text(payload, "autopower"),
+        capabilities=_int(payload, "redist"),
         groups=_groups(payload, "group", "leader"),
         spotify_groups=tuple(
             g

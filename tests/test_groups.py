@@ -169,3 +169,4 @@ async def test_delete_speaker_group(hass: HomeAssistant, two_speakers) -> None:
     with patch(SEND, new=AsyncMock()) as send, pytest.raises(HomeAssistantError):
         await _call(hass, DOMAIN, "delete_group", ENTITY_ID, name="other")
     send.assert_not_awaited()
+

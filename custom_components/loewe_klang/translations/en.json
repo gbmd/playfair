@@ -35,6 +35,12 @@
       },
       "cast_firmware": {
         "name": "Chromecast firmware"
+      },
+      "playfi_session": {
+        "name": "Play-Fi session"
+      },
+      "line_input": {
+        "name": "Line input"
       }
     },
     "binary_sensor": {

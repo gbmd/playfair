@@ -5,8 +5,8 @@ Android app (8.7.1.1491). Cipher and framing are in
 [PLAYFI_CONTROL.md](PLAYFI_CONTROL.md).
 
 > Tested on a klang mr3: `transport` (31), `remotevolumes` (56), the group
-> commands 8, 11, 12, 18 and 19, and `remotelink`/`remoteunlink` (32, 33).
-> Rows marked ⚠️ can
+> commands 8, 11, 12, 18 and 19, `remoteunlink` (33), and the reads 1, 37,
+> 60, 71 and 80 (see [Reads](#reads)). Rows marked ⚠️ can
 > update firmware, change power state, turn off Cast or send credentials.
 
 ## Reading the tables
@@ -42,7 +42,7 @@ Android app (8.7.1.1491). Cipher and framing are in
 | 13 add, 14 remove, 15 rename, 40 swap | `multichannel` | `deviceid` (before it), `name`, `oldname`, `channel` | `add_multichannel`, `remove_`, `rename_`, `swap_multichannel` |
 | 72 | `multichannel` | `balance` | `stereopair_attribute_balance` |
 | 67 | `multichanneldelay` | `deviceid`, `channel`, `delayms` | `multichanneldelay` |
-| 69 | read | multichannel channel configuration | |
+| 69 | ⚠️ read | multichannel channel configuration; closed every port for minutes on mr1 and mr5 | `audiochannel_configuration` |
 
 Group commands, as the app sends them (captured with the app, then sent by the
 integration):
@@ -109,8 +109,8 @@ Track and service fields: `playlisttoken`, `artist`, `album`, `trackname`,
 | unknown | `source` | followed by `deviceid`, `devicemake`, `devicemodel`, `devicename`, `deviceappalias` (cancels a pending request) | |
 | 36 | `dspdelay` | `delayms` | `dspdelay` |
 | 70 set, 71 get | `set_crossover` | number | `set_crossover`, `get_crossover` |
-| 24 connect, 35 disconnect | `headfi` | `deviceid`, `input`, `headphoneonly` | `headfi` |
-| 37 | read/set | headphone input source (separate builder) | |
+| 34, 35, 39 | `headfi` | `deviceid`, `input`, `headphoneonly` | `headfi` |
+| 37 | read | headphone/line input, e.g. `AUX` | `headfi` |
 | 73 | `connectionenable` | number | `connection_enable` |
 | 74 | `networkqualitysetting` | number | `networkqualitysettingresponse` |
 | 68 | `devicecloudrequest` | empty | `resultmessage` |
@@ -122,8 +122,8 @@ Track and service fields: `playlisttoken`, `artist`, `album`, `trackname`,
 
 | ID | Element | Fields |
 | --- | --- | --- |
-| 26 distance, 27 level, 75 HT enable, 76, 77, 78 channel mask | `rcn` | one of: `deviceid` + `distance` + `channel`; `deviceid` + `level` + `channel`; `deviceid` + `htenable`; `deviceid`; `deviceid` + `channelbitmask` |
-| 24 ? | ⚠️ `rcn` | `ssid`, `security`, `password`, `channel`, `timeout`, `latency` |
+| 26 distance, 27 level, 75 HT enable, ⚠️ 76 (toggles home theater even bare), 77, 78 channel mask | `rcn` | one of: `deviceid` + `distance` + `channel`; `deviceid` + `level` + `channel`; `deviceid` + `htenable`; `deviceid`; `deviceid` + `channelbitmask` |
+| 24 | ⚠️ `rcn` (a bare query ended the session and took UPnP down until a power cycle) | `ssid`, `security`, `password`, `channel`, `timeout`, `latency` |
 | 79 set, 80 get, 81 reporting | ⚠️ `cast` | `castenable`, `castdevicereportingenable` |
 | 62 start, 63 pause, 64 stop | `castplaybackstart` / `castplaybackpause` / `castplaybackstop` | empty |
 | 65 | `castplaybackmetadata` | `artist`, `albumartist`, `album`, `track`, `subtitle`, `composer`, `genre`, `uri`, `coverarturi`, `audioformat`, `tracknumber`, `discnumber`, `duration` |
@@ -135,6 +135,86 @@ Refusals seen in the library: `denied-full`, `denied-cleanup`,
 `denied-pairing-not-allowed`, `denied-windows-nopremium`,
 `denied-windows-deviceupdating`.
 
+## Reads
+
+These answer without changing anything, according to tests on mr1, mr3 and
+mr5 by a user in issue #1 and to tests on a mr3 here. The integration polls 1
+and 37 every 30 s and 60 every 15 minutes.
+
+| ID | Request | Reply on a mr3 |
+| --- | --- | --- |
+| 1 | bare | `<status>paired</status>`: `available`, `paired`, `linked` or `updating` |
+| 37 | bare | `<headfi>AUX</headfi>` |
+| 60 | `<presetmanagement><index>0</index><count>N</count></presetmanagement>` | `<presetmanagement><resultcode>1</resultcode><resultmessage>denied</resultmessage></presetmanagement>` with no presets |
+| 71 | bare | `<get_crossover>0</get_crossover>` (0 on every model tested) |
+| 80 | bare | `<cast><response>granted</response><castenable>1</castenable><castdevicereportingenable>-1</castdevicereportingenable><castversion>156</castversion></cast>` |
+
+The speaker keeps the connection open after replying, so read until no more
+data arrives. With presets, 60 answers one `<api>` document per preset, back
+to back, each holding `index` and a `<preset-NNN>` record (`id`, `trackname`,
+`artist`, `album`, `service`, …); titles can be HTML-escaped several times.
+The app itself sends 60 with an uninitialised `index` (e.g. -1500648960) and
+`count` 125, three times, which confirms the speaker ignores both. Its
+Hardware Presets screen says presets are saved by holding a physical preset
+button for 5 seconds while something plays.
+66 is meant to play by the 1-based position in that order. The issue
+reporter saw it work (sometimes only with a following play command). On a
+klang mr3 (firmware 50871009) it replied `granted` and changed nothing in
+three tests: with nothing playing (status `available`, also followed by
+transport play), with an AirPlay session paused, and with the preset's
+playlist already loaded. No JNI wrapper in the app passes 66 to the shared
+builder; the app's own presets are favourites stored on the phone, which it
+plays itself. The integration therefore only reads presets; their `id` is
+the button they are on, and the playlist or station name is in `stationid`
+(the track fields are what played when the preset was saved). The issue reporter also found that query 61 saves
+presets (Spotify only), 23 renames the speaker, 69 can take mr1 and mr5
+offline, and 76 toggles the home theater flag even as a bare query.
+
+61 saves a preset record in the flat order of the library's template (`id`,
+`playlisttoken`, `artist`, `album`, `trackname`, `imageurl`, `service`,
+`stationid`, `serviceicon`, `extra`, `contenttype`, `trackindex`,
+`trackoffset`, `shufflemode`, `repeatmode`, `username`, `clmode`, `sqt`,
+`primaryvolume`, `linkeddeviceids`, `devicevolumes`). The app uses it to edit
+and delete existing presets; new ones are saved with the buttons. It is
+untested here.
+
+The announce's `<autopower>` is the auto standby setting (`on` when enabled).
+
+### Capability mask and power sleep mode
+
+`<redist>` is a 64-bit capability mask. The app parses it with
+`Long.parseLong` and tests single bits for its device features. A klang mr3
+reports `8814407516161`: bits 0, 16, 21, 23, 24, 25, 30, 34 and 43.
+
+The app's Settings → Advanced Settings → Power Sleep Timer screen
+("automatically turn off a device after non-use") lists speakers with bit 37
+set and ticks those with bit 38 set. Toggling one sends 57
+(`hostpowersleepmode`) with `enable` 1 or 0 to that speaker. The mr3 lacks
+bit 37, and the app indeed shows it greyed out as "No Sleep Mode", so this
+couldn't be tried here, and the issue reporter saw 0 and 2
+put mr1/mr5 units to sleep. The integration shows the setting
+(`power_sleep_mode`) but doesn't change it.
+
+## Where the IDs come from
+
+The IDs are constants compiled into the native library, not values from the
+Java code. Each command has a JNI wrapper, such as
+`Java_com_phorus_playfi_sdk_controller_SSLSocketJNI_groupAddDevice`. The
+wrapper loads its ID into a register and calls a shared builder, which
+`snprintf`s the ID into the template:
+
+```
+groupAddDevice:  mov w3, 8  ->  bl fcn.0005445c  ->  snprintf("<api><query>%d</query><deviceid>%s</deviceid><group>…")
+```
+
+Builders that serve several commands `switch` on the ID minus a base, so each
+case number plus the base gives the ID. The preset builder, for example, uses
+base 49, and case 17 (`presetindexplay`) is ID 66. Single-command builders put
+the ID right before `snprintf` (`mov w3, 0x42` for `presetindexplay`).
+
+As a check, the transport wrapper passes `0x1f` (31), the ID the integration
+already uses.
+
 `remotelink`/`remoteunlink` share one builder: the JNI wrapper picks 32 when
 its `link` flag is set and 33 otherwise (`csel w3, 0x20, 0x21`).
 
@@ -143,7 +223,7 @@ Gaps:
 - `negotiateCancel` (`source`) gets its ID from its caller, which wasn't
   traced.
 - Two builders both map to 24: `headfi` connect and the `rcn` Wi-Fi settings.
-  No wrapper for the `rcn` one was found, so `headfi` is the likelier user.
+  Tests by the issue reporter show 24 is the `rcn` one.
 - `powermode` shares a builder with ID 22 and is compared against 28 there,
   but no wrapper was found for it.
 - IDs 0–7, 34, 38, 39 and 83 have no template in the library, so they may be

@@ -59,6 +59,8 @@ master volume, with UPnP as fallback. See [AirPlay](#airplay) and
 | Firmware update available | Chromecast built-in update flag from the device's setup info |
 | Diagnostics download | Raw UPnP, Cast and Play-Fi state, for troubleshooting |
 | Grouping | Join other klang speakers to this one's session, and save Play-Fi speaker and Spotify groups. See [Groups](#groups) |
+| Presets | The speaker's preset buttons and what each one plays, as an attribute (read-only). See [Presets](#presets) |
+| Play-Fi session and line input sensors | Read from the speaker over Play-Fi every 30 s |
 
 Tested on a Loewe klang mr3 with Home Assistant 2026.2.3 and 2026.10.4.
 
@@ -102,12 +104,23 @@ exposes the following:
 - `spotify_entity`: the Spotify entity being mirrored during Spotify Connect playback.
 - `group_members`: the speakers playing together, the playing one first.
 - `playfi_groups` and `spotify_groups`: the saved groups the speaker is in.
+- `presets`: the speaker's presets, each with its `button`, `name` (the playlist
+  or station) and `source`.
+- `auto_standby`: whether the speaker's auto standby is on.
+- `power_sleep_mode`: whether the Play-Fi app's Power Sleep Timer (turn off
+  after non-use) is on, or `null` on speakers without it (the klang mr3 has
+  none).
 - `upnp_transport_state`, `cast_app_id` and `cast_connected`: these help with troubleshooting.
 
 It also creates firmware diagnostic entities:
 
 - `sensor.loewe_klang_mr3_play_fi_firmware`: the installed Play-Fi firmware revision.
 - `sensor.loewe_klang_mr3_chromecast_firmware`: the Chromecast build (disabled by default).
+- `sensor.loewe_klang_mr3_play_fi_session`: `available`, `paired` (holds a
+  session, also while Spotify Connect plays), `linked` (plays as part of
+  another speaker's session) or `updating`.
+- `sensor.loewe_klang_mr3_line_input`: the line/headphone input, e.g. `AUX`
+  (disabled by default).
 - `binary_sensor.loewe_klang_mr3_firmware_update_available`: on when the Chromecast
   built-in reports a firmware update. The Chromecast part updates itself over the
   air; the **Play-Fi firmware is still updated through the Play-Fi app or a USB
@@ -253,6 +266,25 @@ Deleting a speaker group removes it from every speaker that holds it. The
 Play-Fi app only removes it from the leader, so groups it deleted can linger
 on other speakers; `delete_group` cleans them up.
 
+## Presets
+
+The speaker's presets are read every 15 minutes and listed in the `presets`
+attribute, with the button each one is on:
+
+```yaml
+presets:
+  - button: 3
+    name: Daily Mix 1
+    source: Spotify Connect
+```
+
+Presets are saved and played with the speaker's own buttons: hold a button
+for 5 seconds while something plays to save it there. Home Assistant can't
+play or save them. The local command for playing a preset (query 66) was
+accepted but ignored by a klang mr3, with nothing playing, with AirPlay
+paused and with the preset already loaded, and the Play-Fi app never uses
+it.
+
 ## Limitations
 
 - **Other Play-Fi services.** Streams started from the Play-Fi app (Tidal,
@@ -261,7 +293,12 @@ on other speakers; `delete_group` cleans them up.
   subscriptions.
   If one shows nothing, download the diagnostics while it plays (the `playfi`
   block shows what the speaker reports) and open an issue.
-- **Presets**, **stereo pairs** and **home theater** are not supported yet.
+- **Presets** can't be played or saved from Home Assistant (see
+  [Presets](#presets)).
+- **Power modes** can't be set. The app's Power Sleep Timer uses a command
+  that put speakers to sleep in another user's tests, and the klang mr3
+  doesn't support it, so it is shown but not changeable.
+- **Stereo pairs** and **home theater** are not supported yet.
   The speaker has local Play-Fi commands for them, listed in
   [docs/PLAYFI_COMMANDS.md](docs/PLAYFI_COMMANDS.md).
 - **Joining** is meant for what the speaker plays itself. Whether it also

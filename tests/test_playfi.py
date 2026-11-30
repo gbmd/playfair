@@ -371,3 +371,59 @@ def test_parse_announce_groups() -> None:
 def test_parse_announce_without_groups() -> None:
     state = playfi.parse_announce(ANNOUNCE_XML)
     assert state.groups == () and state.spotify_groups == () and state.linked == ()
+
+
+PRESET_DOCS = [
+    # Shaped like a real klang mr3 reply (values made up). Slot 5 comes first
+    # in the store; the track fields are what played when it was saved, and the
+    # playlist name is in stationid. Titles arrive escaped more than once.
+    "<api><presetmanagement><index>0</index><count>2</count><preset-000><id>5</id>"
+    "<playlisttoken>spotify:playlist:abc</playlisttoken><artist>A &amp;amp;amp; B</artist>"
+    "<album>Some Album</album><trackname>Track &amp;apos;n Roll</trackname>"
+    "<service>spotify_media</service><stationid>Rock &amp;amp;apos;n Mix</stationid>"
+    "</preset-000><resultcode>0</resultcode><resultmessage>granted</resultmessage>"
+    "</presetmanagement></api>",
+    "<api><presetmanagement><index>1</index><count>2</count><preset-001><id>1</id>"
+    "<trackname>Jazz</trackname><service>spotify_media</service></preset-001>"
+    "</presetmanagement></api>",
+]
+
+
+def test_decode_frames_splits_back_to_back_replies() -> None:
+    raw = b"".join(playfi.encode(doc, KEY) for doc in PRESET_DOCS)
+    assert playfi.decode_frames(raw, KEY) == PRESET_DOCS
+    assert playfi.decode_frames(b"", KEY) == []
+
+
+def test_parse_presets_by_button_with_playlist_names() -> None:
+    presets = playfi.parse_presets(PRESET_DOCS)
+    assert presets == (
+        playfi.Preset(1, "Jazz", "spotify_media"),
+        playfi.Preset(5, "Rock 'n Mix", "spotify_media"),
+    )
+
+
+def test_parse_presets_empty_store() -> None:
+    denied = (
+        "<api><presetmanagement><resultcode>1</resultcode>"
+        "<resultmessage>denied</resultmessage></presetmanagement></api>"
+    )
+    assert playfi.parse_presets([denied]) == ()
+
+
+def test_read_commands() -> None:
+    assert playfi.query_command(playfi.QUERY_STATUS) == "<api><query>1</query></api>"
+    assert playfi.presets_command().startswith("<api><query>60</query><presetmanagement>")
+
+
+def test_parse_announce_autopower() -> None:
+    assert playfi.parse_announce(ANNOUNCE_XML).autopower == "none"
+
+
+def test_power_sleep_mode_from_capabilities() -> None:
+    # The mr3's real mask has no power sleep mode.
+    assert playfi.PlayFiState(capabilities=8814407516161).power_sleep_mode is None
+    assert playfi.PlayFiState(capabilities=1 << 37).power_sleep_mode is False
+    assert playfi.PlayFiState(capabilities=3 << 37).power_sleep_mode is True
+    assert playfi.PlayFiState().power_sleep_mode is None
+    assert playfi.parse_announce(ANNOUNCE_XML).capabilities == 1234567890123

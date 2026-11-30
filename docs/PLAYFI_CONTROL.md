@@ -66,7 +66,9 @@ Other payload fields seen on a klang mr3:
 | `<linked>` | Speakers linked to this one's session (only seen empty) |
 | `<paired>`, `<pairedname>` | The controller paired for playback, e.g. an iPhone |
 | `<extin>` | Speaker-hosted service, e.g. `Spotify`; the app picks a Spotify group's leader by it |
+| `<redist>` | Capability mask, see [PLAYFI_COMMANDS.md](PLAYFI_COMMANDS.md#capability-mask-and-power-sleep-mode) |
 | `<vi>`, `<pv>` | Internal and previous volume |
+| `<autopower>` | Auto standby, `on` when enabled |
 
 The broadcast is about 3.5 KB, so it arrives as IP fragments. A capture filter
 on `udp port 10102` keeps only the first fragment; filter on the speaker's

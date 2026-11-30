@@ -203,3 +203,33 @@ def playfi_listener():
         "custom_components.loewe_klang.async_create_listener", side_effect=_create
     ):
         yield FakePlayFiListener
+
+
+class FakePlayFiQueries:
+    """Answers the coordinator's Play-Fi reads (status, line input, presets)."""
+
+    def __init__(self) -> None:
+        self.replies: dict[str, list[str]] = {
+            "<query>1</query>": ["<api><status>available</status></api>"],
+            "<query>37</query>": ["<api><headfi>AUX</headfi></api>"],
+            "<query>60</query>": [
+                "<api><presetmanagement><resultcode>1</resultcode>"
+                "<resultmessage>denied</resultmessage></presetmanagement></api>"
+            ],
+        }
+        self.sent: list[tuple[str, str]] = []
+
+    async def __call__(self, host: str, document: str) -> list[str]:
+        self.sent.append((host, document))
+        for key, docs in self.replies.items():
+            if key in document:
+                return docs
+        raise AssertionError(f"unexpected query {document}")
+
+
+@pytest.fixture(autouse=True)
+def playfi_queries():
+    """Patch Play-Fi TCP reads so setup never opens a socket."""
+    fake = FakePlayFiQueries()
+    with patch("custom_components.loewe_klang.coordinator.async_query", fake):
+        yield fake
