@@ -36,7 +36,8 @@ def test_link_document_wraps_the_member_id() -> None:
         f"<deviceid>{OTHER_ID}</deviceid></remotelink></api>"
     )
     assert playfi.remote_unlink_command(OTHER_ID) == (
-        f"<api><query>33</query><deviceid>{OTHER_ID}</deviceid></api>"
+        "<api><query>33</query><remoteunlink>"
+        f"<deviceid>{OTHER_ID}</deviceid></remoteunlink></api>"
     )
 
 

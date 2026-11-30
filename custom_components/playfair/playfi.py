@@ -856,8 +856,15 @@ def remote_link_command(device_id: str) -> str:
 
 
 def remote_unlink_command(device_id: str) -> str:
-    """Unlink a member from the speaker this goes to (its leader)."""
-    return query_command(QUERY_REMOTE_UNLINK, _field("deviceid", device_id))
+    """Unlink a member from the speaker this goes to (its leader).
+
+    As with linking, the id goes inside ``<remoteunlink>``: with a bare
+    ``<deviceid>`` the leader ignores the id and drops its latest member.
+    """
+    return query_command(
+        QUERY_REMOTE_UNLINK,
+        f"<remoteunlink>{_field('deviceid', device_id)}</remoteunlink>",
+    )
 
 
 @dataclass
