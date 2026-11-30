@@ -12,23 +12,21 @@ permissions:
   contents: read
 
 jobs:
-  # hassfest and HACS are paused during development and run only when the
-  # workflow is started by hand. To go live again, delete both `if:` lines
-  # and add hassfest back to the release job's `needs`.
   hassfest:
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: home-assistant/actions/hassfest@master
 
   hacs:
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: hacs/action@main
         with:
           category: integration
+          # No brand images yet (custom_components/playfair/brand/ or the
+          # home-assistant/brands repository); remove once there are.
+          ignore: brands
 
   tests:
     runs-on: ubuntu-latest
@@ -43,10 +41,10 @@ jobs:
       - run: ruff check custom_components tests
       - run: pytest --cov=custom_components/playfair --cov-report=term
 
-  # On main, once the tests pass: if manifest.json carries a
+  # On main, once hassfest and the tests pass: if manifest.json carries a
   # version that has no tag yet, tag it and publish a GitHub release.
   release:
-    needs: [tests]
+    needs: [hassfest, tests]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
