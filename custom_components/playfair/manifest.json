@@ -5,6 +5,9 @@
     "media_source",
     "zeroconf"
   ],
+  "categories": [
+    "media_entertainment.speakers_audio"
+  ],
   "codeowners": [
     "@gbmd"
   ],

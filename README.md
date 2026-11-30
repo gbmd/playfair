@@ -625,3 +625,7 @@ See [docs/PROTOCOL.md](docs/PROTOCOL.md) for the speaker's network interfaces,
 
 - [lassi](https://github.com/lassihi)
 - [gbmd](https://github.com/gbmd)
+
+## License
+
+[MIT](LICENSE)
