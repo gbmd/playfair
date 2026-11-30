@@ -4,7 +4,9 @@ Request templates and their query IDs, from `libphsslsocket.so` in the Play-Fi
 Android app (8.7.1.1491). Cipher and framing are in
 [PLAYFI_CONTROL.md](PLAYFI_CONTROL.md).
 
-> Only `transport` (31) and `remotevolumes` (56) are tested. Rows marked ⚠️ can
+> Tested on a klang mr3: `transport` (31), `remotevolumes` (56), the group
+> commands 8, 11, 12, 18 and 19, and `remotelink`/`remoteunlink` (32, 33).
+> Rows marked ⚠️ can
 > update firmware, change power state, turn off Cast or send credentials.
 
 ## Reading the tables
@@ -35,12 +37,54 @@ Android app (8.7.1.1491). Cipher and framing are in
 | ID | Element | Fields | Reply |
 | --- | --- | --- | --- |
 | 8 add, 9 remove, 10 edit, 11 rename, 12 delete | `group` | `deviceid` (before it), `name`, `oldname`, `channel`, `leader` | `group_add_device`, `group_remove_device`, `group_edit_device`, `group_rename`, `group_delete` |
-| 18 add, 19 remove, 20 edit, 21 rename | `servicegroup` | `deviceid` (before it), `name`, `oldname`, `servicetype`, `leaderid`, `deviceid-001`… per member | `service_group_add`, `_remove`, `_edit`, `_rename` |
-| 33 link, 32 unlink | `remotelink` / `remoteunlink` | `deviceid` + extra | `remotelink` / `remoteunlink` |
+| 18 add, 19 remove, 20 edit, 21 rename | `servicegroup` | `deviceid` (before it), `name`, `oldname`, `servicetype`, `leaderid`, `deviceid-000`… per member | `service_group_add`, `_remove`, `_edit`, `_rename` |
+| 32 link, 33 unlink | `remotelink` / `remoteunlink` | `deviceid`, `volume`, `volumeinternal` | `remotelink` / `remoteunlink` |
 | 13 add, 14 remove, 15 rename, 40 swap | `multichannel` | `deviceid` (before it), `name`, `oldname`, `channel` | `add_multichannel`, `remove_`, `rename_`, `swap_multichannel` |
 | 72 | `multichannel` | `balance` | `stereopair_attribute_balance` |
 | 67 | `multichanneldelay` | `deviceid`, `channel`, `delayms` | `multichanneldelay` |
 | 69 | read | multichannel channel configuration | |
+
+Group commands, as the app sends them (captured with the app, then sent by the
+integration):
+
+- **Speaker groups** (Settings → Speaker Groups) are named lists of speakers.
+  A speaker can be in several. Add (8) goes to each member with that member's
+  own `deviceid`; `leader` is the member's own id on the leader and `0` on
+  the others. Rename (11) and delete (12) have an empty `leader`. `channel`
+  is empty. Each speaker keeps its own copy, and the app shows a group's
+  members by reading every speaker's announce. The app sends delete only to
+  the leader, which leaves the other members' copies behind (it then hides
+  them); the integration deletes on every speaker that holds the group.
+- **Spotify groups** (Settings → Spotify Groups) show up in Spotify as one
+  speaker that plays on every member. `servicetype` is
+  `servicetype-spotify-connect`. Add (18) and remove (19) go to each member and
+  list every member as `deviceid-000`, `deviceid-001`, …
+- The app asks "Groups usually have two or more speakers" but saves a
+  one-speaker group if confirmed. Both group kinds then show in the app at
+  once, so the speaker is the source of truth.
+- **`remotelink`** goes to the speaker that plays and adds `deviceid` to its
+  own session, as the app's speaker picker ("Primary Speaker" plus linkable
+  speakers) does. The app sent `<volume>20</volume><volumeinternal>125
+  </volumeinternal>` with the mr3 at 20; `volumeinternal` comes from memory
+  the library never sets, so its meaning is unknown. The library sends both
+  empty when the volume is 254.
+
+Speaker to speaker: after `remotelink` (and after a Spotify group is
+created), the primary contacts the member directly. It sends 72-byte UDP
+packets to the member's port 10114 every 200 ms, then opens TCP to the
+member's port 10120 and sends framed messages: a 4-byte magic `11223344`, a
+4-byte big-endian length, then ciphertext that the static key does not
+decrypt. Until the member answers, the primary's `<linked>` stays empty and
+the app shows a spinner. This was seen with a fake speaker (see
+[PLAYFI_CONTROL.md](PLAYFI_CONTROL.md#testing-with-a-fake-speaker)); the
+10120 protocol is not decoded.
+
+The speaker reports its groups in every announce:
+`<group><name/><channel/><leader/></group>` per speaker group,
+`<servicegroup><name/><servicetype/><leaderid/></servicegroup>` per Spotify
+group, and the linked speakers in `<linked>`. `<linked>` has only been seen
+empty, on a single speaker, so its list format is unknown; the integration
+reads any 12-digit hex device ids in it.
 
 ### Presets and playback handover
 
@@ -91,25 +135,8 @@ Refusals seen in the library: `denied-full`, `denied-cleanup`,
 `denied-pairing-not-allowed`, `denied-windows-nopremium`,
 `denied-windows-deviceupdating`.
 
-## Where the IDs come from
-
-The IDs are constants compiled into the native library, not values from the
-Java code. Each command has a JNI wrapper, such as
-`Java_com_phorus_playfi_sdk_controller_SSLSocketJNI_groupAddDevice`. The
-wrapper loads its ID into a register and calls a shared builder, which
-`snprintf`s the ID into the template:
-
-```
-groupAddDevice:  mov w3, 8  ->  bl fcn.0005445c  ->  snprintf("<api><query>%d</query><deviceid>%s</deviceid><group>…")
-```
-
-Builders that serve several commands `switch` on the ID minus a base, so each
-case number plus the base gives the ID. The preset builder, for example, uses
-base 49, and case 17 (`presetindexplay`) is ID 66. Single-command builders put
-the ID right before `snprintf` (`mov w3, 0x42` for `presetindexplay`).
-
-As a check, the transport wrapper passes `0x1f` (31), the ID the integration
-already uses.
+`remotelink`/`remoteunlink` share one builder: the JNI wrapper picks 32 when
+its `link` flag is set and 33 otherwise (`csel w3, 0x20, 0x21`).
 
 Gaps:
 

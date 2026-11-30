@@ -1,8 +1,9 @@
 """Async socket I/O for the DTS Play-Fi local protocol.
 
 A :class:`PlayFiListener` binds the shared UDP broadcast port and reports the
-decoded now-playing state of one speaker; :func:`async_send_transport` and
-:func:`async_send_volume` push a single control command. The wire format lives
+decoded now-playing state of one speaker; :func:`async_send_transport`,
+:func:`async_send_volume` and :func:`async_send_command` push a single control
+command. The wire format lives
 in :mod:`.playfi`.
 """
 
@@ -159,6 +160,13 @@ async def async_send_transport(host: str, code: int) -> None:
 async def async_send_volume(host: str, device_id: str, volume: int, internal: int) -> None:
     """Send a remote-volumes command to the speaker."""
     await _async_send(host, playfi.volume_command(device_id, volume, internal))
+
+
+async def async_send_command(host: str, document: str) -> None:
+    """Send a command and raise :class:`PlayFiError` unless it is granted."""
+    status = playfi.reply_status(await _async_send(host, document))
+    if status != "granted":
+        raise PlayFiError(f"{host} answered {status or 'nothing'}")
 
 
 class PlayFiError(Exception):

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import re
 import struct
 from dataclasses import dataclass, field
 from xml.etree import ElementTree as ET
@@ -39,6 +40,17 @@ TRANSPORT_PAUSE = 7
 # ``<query>`` ids that tag each request type.
 QUERY_TRANSPORT = 31
 QUERY_REMOTE_VOLUMES = 56
+# Saved speaker groups (Settings > Speaker Groups in the app).
+QUERY_GROUP_ADD = 8
+QUERY_GROUP_DELETE = 12
+# Spotify groups: the leader plays Spotify Connect on every member.
+QUERY_SERVICE_GROUP_ADD = 18
+QUERY_SERVICE_GROUP_REMOVE = 19
+# Add a speaker to, or drop it from, another speaker's own session.
+QUERY_REMOTE_LINK = 32
+QUERY_REMOTE_UNLINK = 33
+
+SERVICE_TYPE_SPOTIFY = "servicetype-spotify-connect"
 
 # ``<msource>`` values for sessions the speaker runs itself.
 PLAYFI_AIRPLAY = "airplay_media"
@@ -360,6 +372,82 @@ def volume_command(device_id: str, volume: int, internal: int) -> str:
     )
 
 
+def group_command(query: int, device_id: str, name: str, *, leader: str = "") -> str:
+    """Build a speaker-group document (``QUERY_GROUP_*``) for one member.
+
+    The app sends it to each member, with that member's own ``device_id``.
+    """
+    body = (
+        _field("name", name)
+        + _field("oldname", name)
+        + _field("channel", "")
+        + _field("leader", leader)
+    )
+    return (
+        f"<api>{_field('query', query)}{_field('deviceid', device_id)}"
+        f"<group>{body}</group></api>"
+    )
+
+
+def service_group_command(
+    query: int, device_id: str, name: str, leader: str, members: list[str]
+) -> str:
+    """Build a Spotify-group document (``QUERY_SERVICE_GROUP_*``) for one member.
+
+    Like :func:`group_command` it goes to each member, and lists all of them.
+    """
+    body = (
+        _field("name", name)
+        + _field("oldname", "")
+        + _field("servicetype", SERVICE_TYPE_SPOTIFY)
+        + _field("leaderid", leader)
+        + "".join(_field(f"deviceid-{i:03d}", m) for i, m in enumerate(members))
+    )
+    return (
+        f"<api>{_field('query', query)}{_field('deviceid', device_id)}"
+        f"<servicegroup>{body}</servicegroup></api>"
+    )
+
+
+def remote_link_command(
+    link: bool, device_id: str, volume: int | None, internal: int | None
+) -> str:
+    """Build a document that links ``device_id`` to the receiving speaker's session.
+
+    Sent to the speaker that plays (the primary). ``volume`` and ``internal``
+    are the primary's own levels, as the app sends them. Without a known
+    volume both are left empty, as the app's library does for "no volume".
+    """
+    tag = "remotelink" if link else "remoteunlink"
+    query = QUERY_REMOTE_LINK if link else QUERY_REMOTE_UNLINK
+    if volume is None or internal is None:
+        levels = _field("volume", "") + _field("volumeinternal", "")
+    else:
+        levels = _field("volume", int(volume)) + _field("volumeinternal", int(internal))
+    body = _field("deviceid", device_id) + levels
+    return f"<api>{_field('query', query)}<{tag}>{body}</{tag}></api>"
+
+
+def reply_status(xml: str | None) -> str | None:
+    """The text of a command reply, such as ``granted`` or ``denied-full``."""
+    if not xml:
+        return None
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:
+        return None
+    child = next(iter(root), None)
+    return (child.text or "").strip() if child is not None else None
+
+
+@dataclass(frozen=True)
+class PlayFiGroup:
+    """A saved group the speaker belongs to: a speaker group or a Spotify group."""
+
+    name: str
+    leader: str | None
+
+
 @dataclass
 class PlayFiState:
     """Now-playing state decoded from a speaker's announce broadcast."""
@@ -376,7 +464,13 @@ class PlayFiState:
     station: str | None = None
     volume: int | None = None
     firmware: str | None = None
+    internal_volume: int | None = None
     controls: dict[str, bool] = field(default_factory=dict)
+    # A speaker can be in several saved groups of each kind.
+    groups: tuple[PlayFiGroup, ...] = ()
+    spotify_groups: tuple[PlayFiGroup, ...] = ()
+    # Speakers linked to this one's session, by Play-Fi device id.
+    linked: tuple[str, ...] = ()
     # False for the occasional status frame that omits the <metadata> block.
     metadata_reported: bool = False
 
@@ -435,6 +529,19 @@ def airplay_image_url(state: PlayFiState, host: str, port: int) -> str | None:
     return f"http://{host}:{port}/images/airplay_media/{name}.jpg"
 
 
+_DEVICE_ID = re.compile(r"[0-9a-f]{12}")
+
+
+def _group(node: ET.Element, leader_tag: str) -> PlayFiGroup | None:
+    name = _text(node, "name")
+    leader = _text(node, leader_tag)
+    return PlayFiGroup(name, leader.lower() if leader else None) if name else None
+
+
+def _groups(payload: ET.Element, tag: str, leader_tag: str) -> tuple[PlayFiGroup, ...]:
+    return tuple(g for node in payload.findall(tag) if (g := _group(node, leader_tag)))
+
+
 def parse_announce(xml: str | bytes) -> PlayFiState | None:
     """Parse a speaker announce/status document into a :class:`PlayFiState`.
 
@@ -459,6 +566,15 @@ def parse_announce(xml: str | bytes) -> PlayFiState | None:
                 controls[name] = en == "1"
     state = PlayFiState(
         device_id=_text(payload, "deviceid"),
+        internal_volume=_int(payload, "vi"),
+        groups=_groups(payload, "group", "leader"),
+        spotify_groups=tuple(
+            g
+            for node in payload.findall("servicegroup")
+            if _text(node, "servicetype") == SERVICE_TYPE_SPOTIFY
+            and (g := _group(node, "leaderid"))
+        ),
+        linked=tuple(_DEVICE_ID.findall((_text(payload, "linked") or "").lower())),
         name=_text(payload, "name"),
         ip_address=_text(payload, "ipaddress"),
         pstate=_int(payload, "pstate"),
