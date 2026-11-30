@@ -5,15 +5,15 @@ from unittest.mock import AsyncMock, patch
 
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import CONF_HOST
+from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers.service_info.ssdp import SsdpServiceInfo
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.loewe_klang.const import DOMAIN
+from custom_components.playfair.const import DOMAIN
 
-from .conftest import CAST_UUID, HOST, UDN, fixture
+from .conftest import CAST_UUID, HOST, UDN, at_port, fixture
 
 SSDP = SsdpServiceInfo(
     ssdp_usn=f"uuid:{UDN}::urn:schemas-upnp-org:device:MediaRenderer:1",
@@ -37,7 +37,12 @@ async def test_user_flow(hass: HomeAssistant, speaker, cast) -> None:
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == "Loewe klang mr3"
-    assert result["data"] == {CONF_HOST: HOST, "udn": UDN, "cast_uuid": CAST_UUID}
+    assert result["data"] == {
+        CONF_HOST: HOST,
+        CONF_PORT: 49152,
+        "udn": UDN,
+        "cast_uuid": CAST_UUID,
+    }
     assert result["result"].unique_id == UDN
 
 
@@ -258,3 +263,52 @@ async def test_setup_rejects_a_different_speaker(
     entry.add_to_hass(hass)
     assert not await hass.config_entries.async_setup(entry.entry_id)
     assert entry.state is ConfigEntryState.SETUP_RETRY
+
+
+def _ssdp_at_port(port: int) -> SsdpServiceInfo:
+    return dataclasses.replace(
+        SSDP, ssdp_location=f"http://{HOST}:{port}/description.xml"
+    )
+
+
+async def test_ssdp_follows_a_new_port_on_the_same_host(
+    hass: HomeAssistant, aioclient_mock
+) -> None:
+    """Same host, renderer on a new port: the entry follows without asking."""
+    entry = MockConfigEntry(
+        domain=DOMAIN, unique_id=UDN, data={CONF_HOST: HOST, "udn": UDN}
+    )
+    entry.add_to_hass(hass)
+    aioclient_mock.get(
+        at_port(49153, "/description.xml"), text=fixture("description.xml")
+    )
+    aioclient_mock.get(f"http://{HOST}:8008/setup/eureka_info", status=404)
+    aioclient_mock.get(f"http://{HOST}:7000/info", status=404)
+    with patch.object(hass.config_entries, "async_schedule_reload"):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_SSDP}, data=_ssdp_at_port(49153)
+        )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert entry.data[CONF_HOST] == HOST
+    assert entry.data[CONF_PORT] == 49153
+
+
+async def test_ssdp_new_port_must_answer_as_the_speaker(
+    hass: HomeAssistant, aioclient_mock
+) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN, unique_id=UDN, data={CONF_HOST: HOST, "udn": UDN}
+    )
+    entry.add_to_hass(hass)
+    aioclient_mock.get(
+        at_port(49153, "/description.xml"),
+        text=fixture("description.xml").replace(UDN, "someone-else"),
+    )
+    aioclient_mock.get(f"http://{HOST}:8008/setup/eureka_info", status=404)
+    aioclient_mock.get(f"http://{HOST}:7000/info", status=404)
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_SSDP}, data=_ssdp_at_port(49153)
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert CONF_PORT not in entry.data

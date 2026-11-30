@@ -1,0 +1,1122 @@
+"""Media player entity for Play-Fi speakers."""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import logging
+import re
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
+from datetime import datetime
+from typing import Any, Concatenate
+
+import voluptuous as vol
+from homeassistant.components import media_source
+from homeassistant.components.media_player import (
+    BrowseMedia,
+    MediaClass,
+    MediaPlayerDeviceClass,
+    MediaPlayerEntity,
+    MediaPlayerEntityFeature,
+    MediaPlayerState,
+    MediaType,
+    RepeatMode,
+    async_process_play_media_url,
+)
+from homeassistant.const import EVENT_STATE_CHANGED
+from homeassistant.core import (
+    Event,
+    EventStateChangedData,
+    HomeAssistant,
+    State,
+    SupportsResponse,
+    callback,
+)
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import entity_platform
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, DeviceInfo
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
+from pychromecast.error import PyChromecastError
+
+from . import playfi
+from .const import CONF_SPOTIFY_ENTITY, DOMAIN, PLAYFI_IMAGE_PORT
+from .coordinator import ALIVE_WINDOW, PlayfairConfigEntry, PlayfairCoordinator
+from .playfi import (
+    PLAYFI_AIRPLAY,
+    PLAYFI_SOURCE_NAMES,
+    PLAYFI_SPOTIFY,
+    PlayFiState,
+    Preset,
+    announced_volume,
+)
+from .playfi_client import (
+    PlayFiError,
+    async_debug_command,
+    async_get_session_state,
+    async_play_preset,
+    async_save_preset,
+    async_send_transport,
+)
+from .preset_sync import async_copy_presets
+from .spotify_context import SpotifyItem, now_playing, spotify_entities, spotify_uri
+from .devices import has_preset_buttons, identify
+from .upnp import PLAY_MEDIUM_NAMES, PlayfairError, TrackInfo
+
+_LOGGER = logging.getLogger(__name__)
+
+UPNP_STATES = {
+    "PLAYING": MediaPlayerState.PLAYING,
+    "PAUSED_PLAYBACK": MediaPlayerState.PAUSED,
+    "PAUSED": MediaPlayerState.PAUSED,
+    "TRANSITIONING": MediaPlayerState.BUFFERING,
+}
+# Spotify Connect plays on the speaker itself, so neither UPnP nor Cast sees it.
+# The Home Assistant Spotify entity reports it with this speaker as `source`.
+SPOTIFY_STATES = {
+    "playing": MediaPlayerState.PLAYING,
+    "paused": MediaPlayerState.PAUSED,
+}
+CAST_STATES = {
+    "PLAYING": MediaPlayerState.PLAYING,
+    "PAUSED": MediaPlayerState.PAUSED,
+    "BUFFERING": MediaPlayerState.BUFFERING,
+}
+# UPnP PlayMode <-> (shuffle, repeat)
+PLAY_MODES: dict[str, tuple[bool, RepeatMode]] = {
+    "NORMAL": (False, RepeatMode.OFF),
+    "REPEAT_ALL": (False, RepeatMode.ALL),
+    "REPEAT_ONE": (False, RepeatMode.ONE),
+    "SHUFFLE_NOREPEAT": (True, RepeatMode.OFF),
+    "SHUFFLE": (True, RepeatMode.ALL),
+}
+# One level of the speaker's 30-level Cast scale. A smaller step can land halfway
+# between levels and snap back: 0.17 - 0.02 = 0.15 returns to 0.17.
+VOLUME_STEP = 1 / 30
+# Seconds the speaker may take to swap its AirPlay picture after a new track.
+AIRPLAY_ART_SETTLE = 2.0
+# Sessions the speaker runs itself (AirPlay, Spotify Connect) take no UPnP
+# transport commands; volume always works, and play/pause/skip are added when
+# the speaker's Play-Fi broadcast advertises them.
+SESSION_FEATURES = (
+    MediaPlayerEntityFeature.VOLUME_SET
+    | MediaPlayerEntityFeature.VOLUME_MUTE
+    | MediaPlayerEntityFeature.VOLUME_STEP
+    | MediaPlayerEntityFeature.PLAY_MEDIA
+    | MediaPlayerEntityFeature.BROWSE_MEDIA
+)
+
+# The play-preset command is acknowledged even when it starts nothing (seen
+# when the speaker was still in another session). If the speaker has not
+# started a session this long after it, a play command is sent.
+PRESET_START_CHECK = 3.0
+# Presets stored on the speaker (Play-Fi query 60), played with query 66.
+MEDIA_TYPE_PRESET = "preset"
+PRESET_URI_PREFIX = f"{DOMAIN}://preset/"
+PRESETS_DIRECTORY = f"{DOMAIN}://presets"
+
+SERVICE_SET_PRESET = "set_preset"
+SERVICE_SYNC_PRESETS = "sync_presets"
+SERVICE_PLAYFI_DEBUG = "playfi_debug"
+SERVICE_SAVE_PRESET = "save_preset"
+ATTR_MEDIA = "media"
+ATTR_NAME = "name"
+ATTR_SLOT = "slot"
+ATTR_VOLUME = "volume"
+ATTR_SHUFFLE = "shuffle"
+ATTR_REPEAT = "repeat"
+ATTR_LINKED_SPEAKERS = "linked_speakers"
+ATTR_TARGETS = "targets"
+ATTR_DOCUMENT = "document"
+
+BASE_FEATURES = (
+    MediaPlayerEntityFeature.VOLUME_SET
+    | MediaPlayerEntityFeature.VOLUME_MUTE
+    | MediaPlayerEntityFeature.VOLUME_STEP
+    | MediaPlayerEntityFeature.PLAY_MEDIA
+    | MediaPlayerEntityFeature.BROWSE_MEDIA
+    | MediaPlayerEntityFeature.PLAY
+    | MediaPlayerEntityFeature.PAUSE
+    | MediaPlayerEntityFeature.STOP
+)
+
+
+def _command[**P](
+    func: Callable[Concatenate[PlayfairMediaPlayer, P], Awaitable[None]],
+) -> Callable[Concatenate[PlayfairMediaPlayer, P], Awaitable[None]]:
+    """Turn speaker errors into HomeAssistantError and refresh afterwards."""
+
+    @functools.wraps(func)
+    async def wrapper(
+        self: PlayfairMediaPlayer, *args: P.args, **kwargs: P.kwargs
+    ) -> None:
+        try:
+            await func(self, *args, **kwargs)
+        except (PlayfairError, PlayFiError, PyChromecastError) as err:
+            raise HomeAssistantError(f"{self._label}: {err}") from err
+        await self.coordinator.async_request_refresh()
+
+    return wrapper
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: PlayfairConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+) -> None:
+    """Set up the media player."""
+    async_add_entities([PlayfairMediaPlayer(entry)])
+    platform = entity_platform.async_get_current_platform()
+    platform.async_register_entity_service(
+        SERVICE_SET_PRESET,
+        {
+            vol.Required(ATTR_SLOT): vol.All(vol.Coerce(int), vol.Range(min=1, max=5)),
+            vol.Optional(ATTR_VOLUME): vol.Coerce(int),
+            vol.Optional(ATTR_SHUFFLE): cv.boolean,
+            vol.Optional(ATTR_REPEAT): cv.boolean,
+            vol.Optional(ATTR_LINKED_SPEAKERS): cv.entity_ids,
+        },
+        "async_set_preset",
+    )
+    platform.async_register_entity_service(
+        SERVICE_SAVE_PRESET,
+        {
+            vol.Required(ATTR_SLOT): vol.All(vol.Coerce(int), vol.Range(min=1, max=5)),
+            vol.Optional(ATTR_MEDIA): cv.string,
+            vol.Optional(ATTR_NAME): cv.string,
+        },
+        "async_save_preset",
+    )
+    platform.async_register_entity_service(
+        SERVICE_SYNC_PRESETS,
+        {vol.Required(ATTR_TARGETS): cv.entity_ids},
+        "async_sync_presets",
+    )
+    platform.async_register_entity_service(
+        SERVICE_PLAYFI_DEBUG,
+        {vol.Required(ATTR_DOCUMENT): cv.string},
+        "async_playfi_debug",
+        supports_response=SupportsResponse.ONLY,
+    )
+
+
+def _playfi_id(udn: str) -> str:
+    """A speaker's Play-Fi device id: the lower-case last group of its UDN."""
+    return udn.rsplit("-", 1)[-1].lower()
+
+
+class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEntity):
+    """A Play-Fi speaker."""
+
+    _attr_has_entity_name = True
+    _attr_name = None
+    _attr_device_class = MediaPlayerDeviceClass.SPEAKER
+    _attr_volume_step = VOLUME_STEP
+
+    def __init__(self, entry: PlayfairConfigEntry) -> None:
+        super().__init__(entry.runtime_data.coordinator)
+        self._entry = entry
+        self._rt = entry.runtime_data
+        dev = self._rt.device
+        known = identify(dev.vendor, dev.model)
+        self._attr_unique_id = dev.udn
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, dev.udn)},
+            connections={(CONNECTION_NETWORK_MAC, dev.mac)} if dev.mac else set(),
+            manufacturer=known.brand if known else dev.manufacturer,
+            # A brand-wide entry names a family, so keep the reported model.
+            model=(known.name if known and known.models else None)
+            or dev.model
+            or "Play-Fi speaker",
+            model_id=dev.model,
+            name=dev.name,
+            sw_version=dev.firmware,
+        )
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+
+        @callback
+        def _is_spotify_event(event_data: EventStateChangedData) -> bool:
+            return self._is_spotify_entity(event_data["entity_id"])
+
+        @callback
+        def _spotify_changed(_event: Event[EventStateChangedData]) -> None:
+            self.async_write_ha_state()
+
+        self.async_on_remove(
+            self.hass.bus.async_listen(
+                EVENT_STATE_CHANGED, _spotify_changed, event_filter=_is_spotify_event
+            )
+        )
+
+    # ---- helpers -------------------------------------------------------------
+
+    @callback
+    def _is_spotify_entity(self, entity_id: str) -> bool:
+        """Whether an entity may report Spotify Connect playback on this speaker.
+
+        Uses the configured entity if one is set, otherwise every media player
+        from Home Assistant's Spotify integration (one per Spotify account).
+        """
+        if configured := self._entry.options.get(CONF_SPOTIFY_ENTITY):
+            return entity_id == configured
+        if not entity_id.startswith("media_player."):
+            return False
+        entry = er.async_get(self.hass).async_get(entity_id)
+        return entry is not None and entry.platform == "spotify"
+
+    @property
+    def _spotify(self) -> State | None:
+        """Spotify state while this speaker is the active Spotify Connect device.
+
+        Cast and UPnP sessions take priority; Spotify Connect leaves both idle.
+        """
+        if (
+            self._cast_active
+            or self.coordinator.data.upnp.transport_state in UPNP_STATES
+        ):
+            return None
+        name = (self.coordinator.data.speaker_name or self._rt.device.name).casefold()
+        for state in self.hass.states.async_all("media_player"):
+            if (
+                state.state in SPOTIFY_STATES
+                and (state.attributes.get("source") or "").casefold() == name
+                and self._is_spotify_entity(state.entity_id)
+            ):
+                return state
+        return None
+
+    async def _spotify_call(self, service: str, **data: Any) -> None:
+        if (spotify := self._spotify) is None:
+            return
+        await self.hass.services.async_call(
+            "media_player",
+            service,
+            {"entity_id": spotify.entity_id, **data},
+            blocking=True,
+        )
+
+    @property
+    def _airplay_active(self) -> bool:
+        """An AirPlay sender holds a session and nothing else is playing.
+
+        The speaker only reports that a session exists, not whether it is
+        paused, and exposes no track data.
+        """
+        data = self.coordinator.data
+        return (
+            data.airplay_active
+            and not self._cast_active
+            and data.upnp.transport_state not in UPNP_STATES
+            and self._spotify is None
+        )
+
+    @property
+    def _playfi(self) -> PlayFiState | None:
+        """Play-Fi now-playing for a session the speaker runs itself.
+
+        The speaker broadcasts the metadata and transport state of AirPlay and
+        Spotify Connect sessions, and of other services it streams, over
+        Play-Fi. This returns that state while such a session is the active
+        one: AirPlay while a sender holds a session, others when no Cast, UPnP,
+        AirPlay or Home Assistant Spotify session is active. None otherwise.
+        """
+        state = self.coordinator.data.playfi
+        if state is None:
+            return None
+        if state.source == PLAYFI_AIRPLAY:
+            return state if self._airplay_active else None
+        if (
+            self._spotify is not None
+            or self._airplay_active
+            or self._cast_active
+            or self.coordinator.data.upnp.transport_state in UPNP_STATES
+        ):
+            return None
+        # Spotify Connect is a backup for when Home Assistant's Spotify
+        # integration is not set up: that one also has progress and seek, so
+        # it takes priority (checked above).
+        if state.source == PLAYFI_SPOTIFY:
+            return state
+        # Any other service the speaker plays (Tidal, Qobuz, radio, ...). Its
+        # name may linger after playback ends, so require it to report a track
+        # or to be playing.
+        if playfi.source_name(state.source) and (state.has_metadata or state.playing):
+            return state
+        return None
+
+    @property
+    def _presets(self) -> list[Preset]:
+        return self.coordinator.data.presets or []
+
+    @staticmethod
+    def _playfi_control(pf: PlayFiState, keyword: str) -> str | None:
+        """The enabled transport control whose name mentions ``keyword``."""
+        return next(
+            (name for name, on in pf.controls.items() if on and keyword in name.upper()),
+            None,
+        )
+
+    @property
+    def _cast_active(self) -> bool:
+        return self.coordinator.data.cast.active and self._rt.cast is not None
+
+    @property
+    def _track(self) -> TrackInfo:
+        """UPnP track metadata, blanked when the renderer is stopped."""
+        upnp = self.coordinator.data.upnp
+        if upnp.transport_state not in UPNP_STATES:
+            return TrackInfo()
+        return upnp.track
+
+    # ---- state ---------------------------------------------------------------
+
+    @property
+    def state(self) -> MediaPlayerState:
+        data = self.coordinator.data
+        if (spotify := self._spotify) is not None:
+            return SPOTIFY_STATES[spotify.state]
+        if self._cast_active:
+            return CAST_STATES.get(data.cast.player_state or "", MediaPlayerState.IDLE)
+        if (pf := self._playfi) is not None:
+            return MediaPlayerState.PLAYING if pf.playing else MediaPlayerState.PAUSED
+        if self._airplay_active:
+            return MediaPlayerState.ON
+        return UPNP_STATES.get(data.upnp.transport_state, MediaPlayerState.IDLE)
+
+    @property
+    def supported_features(self) -> MediaPlayerEntityFeature:
+        features = self._session_features
+        if self._presets:
+            features |= MediaPlayerEntityFeature.SELECT_SOURCE
+        return features
+
+    @property
+    def _session_features(self) -> MediaPlayerEntityFeature:
+        if (pf := self._playfi) is not None:
+            # The speaker accepts play/pause/skip for its own sessions over
+            # Play-Fi; expose what its transport controls advertise.
+            # Verified sources keep the controls unless the speaker disables
+            # them; other services get only what the speaker marks enabled.
+            verified = pf.source in PLAYFI_SOURCE_NAMES
+            features = SESSION_FEATURES
+            if pf.controls.get("PLAY_PAUSE", verified):
+                features |= (
+                    MediaPlayerEntityFeature.PLAY | MediaPlayerEntityFeature.PAUSE
+                )
+            if pf.controls.get("NEXT", verified):
+                features |= MediaPlayerEntityFeature.NEXT_TRACK
+            if pf.controls.get("PREVIOUS", verified):
+                features |= MediaPlayerEntityFeature.PREVIOUS_TRACK
+            # Shuffle and repeat only when the speaker offers them for the
+            # session; their <selected> flag is the current state.
+            if self._playfi_control(pf, "SHUFFLE"):
+                features |= MediaPlayerEntityFeature.SHUFFLE_SET
+            if self._playfi_control(pf, "REPEAT"):
+                features |= MediaPlayerEntityFeature.REPEAT_SET
+            return features
+        if self._airplay_active:
+            return SESSION_FEATURES
+        features = BASE_FEATURES
+        data = self.coordinator.data
+        if self._cast_active:
+            cast = data.cast
+            if cast.supports_seek:
+                features |= MediaPlayerEntityFeature.SEEK
+            if cast.supports_next:
+                features |= MediaPlayerEntityFeature.NEXT_TRACK
+            if cast.supports_previous:
+                features |= MediaPlayerEntityFeature.PREVIOUS_TRACK
+            return features
+        if (spotify := self._spotify) is not None:
+            features |= (
+                MediaPlayerEntityFeature.NEXT_TRACK
+                | MediaPlayerEntityFeature.PREVIOUS_TRACK
+            )
+            if spotify.attributes.get("media_duration"):
+                features |= MediaPlayerEntityFeature.SEEK
+            return features
+        upnp = data.upnp
+        features |= (
+            MediaPlayerEntityFeature.NEXT_TRACK
+            | MediaPlayerEntityFeature.PREVIOUS_TRACK
+        )
+        if "Seek" in upnp.actions and upnp.duration:
+            features |= MediaPlayerEntityFeature.SEEK
+        if upnp.play_mode in PLAY_MODES:
+            features |= (
+                MediaPlayerEntityFeature.SHUFFLE_SET
+                | MediaPlayerEntityFeature.REPEAT_SET
+            )
+        return features
+
+    # The speaker's own Play-Fi broadcast comes first: it announces every
+    # change from its buttons within about a second. Seen on hardware: one
+    # MR5's Cast receiver kept reporting volume 0 while its buttons moved the
+    # level from 7 to 27, so the volume never changed in Home Assistant. Cast
+    # comes next; the UPnP RenderingControl volume is only a per-session DLNA
+    # value that the firmware may ignore, so it is the last resort.
+    def _announced_volume(self) -> tuple[int | None, bool | None]:
+        data = self.coordinator.data
+        if data.playfi is None or (
+            time.monotonic() - self.coordinator.playfi_seen >= ALIVE_WINDOW
+        ):
+            return None, None
+        return announced_volume(data.playfi)
+
+    @property
+    def volume_level(self) -> float | None:
+        level, _ = self._announced_volume()
+        if level is not None:
+            return level / 100
+        data = self.coordinator.data
+        if data.cast.connected and data.cast.volume is not None:
+            return round(data.cast.volume, 2)
+        vol = data.upnp.volume
+        return None if vol is None else vol / 100
+
+    @property
+    def is_volume_muted(self) -> bool | None:
+        _, muted = self._announced_volume()
+        if muted is not None:
+            return muted
+        data = self.coordinator.data
+        if data.cast.connected and data.cast.muted is not None:
+            return data.cast.muted
+        return data.upnp.muted
+
+    @property
+    def source(self) -> str | None:
+        data = self.coordinator.data
+        if self._cast_active:
+            return (
+                f"Chromecast: {data.cast.app_name}"
+                if data.cast.app_name
+                else "Chromecast"
+            )
+        if self._spotify is not None:
+            return "Spotify Connect"
+        if (pf := self._playfi) is not None:
+            return playfi.source_name(pf.source)
+        if self._airplay_active:
+            return "AirPlay"
+        if self.state == MediaPlayerState.IDLE:
+            return None
+        medium = data.upnp.play_medium
+        return PLAY_MEDIUM_NAMES.get(medium or "", medium)
+
+    @property
+    def source_list(self) -> list[str] | None:
+        """The speaker's stored presets; selecting one plays it."""
+        return [p.label for p in self._presets] or None
+
+    @property
+    def app_name(self) -> str | None:
+        if (pf := self._playfi) is not None and pf.source != PLAYFI_AIRPLAY:
+            return "Spotify" if pf.source == PLAYFI_SPOTIFY else self.source
+        if self._airplay_active:
+            return "AirPlay"
+        return self.coordinator.data.cast.app_name if self._cast_active else None
+
+    @property
+    def media_content_type(self) -> MediaType | None:
+        return MediaType.MUSIC if self.media_title else None
+
+    @property
+    def media_content_id(self) -> str | None:
+        if self._cast_active or not (uri := self._track.uri):
+            return None
+        # Home Assistant media URLs carry a signature (authSig) in the query, and
+        # entity state is visible to every user and kept in history.
+        return re.split(r"[?#]", uri, maxsplit=1)[0]
+
+    @property
+    def media_title(self) -> str | None:
+        data = self.coordinator.data
+        if (spotify := self._spotify) is not None:
+            return spotify.attributes.get("media_title")
+        if self._cast_active:
+            return data.cast.title
+        if (pf := self._playfi) is not None:
+            # Radio streams may report only the station.
+            return pf.track or pf.station
+        return self._track.title
+
+    @property
+    def media_artist(self) -> str | None:
+        data = self.coordinator.data
+        if (spotify := self._spotify) is not None:
+            return spotify.attributes.get("media_artist")
+        if self._cast_active:
+            return data.cast.artist
+        if (pf := self._playfi) is not None:
+            return pf.artist
+        return self._track.artist
+
+    @property
+    def media_album_name(self) -> str | None:
+        data = self.coordinator.data
+        if (spotify := self._spotify) is not None:
+            return spotify.attributes.get("media_album_name")
+        if self._cast_active:
+            return data.cast.album
+        if (pf := self._playfi) is not None:
+            return pf.album
+        return self._track.album
+
+    @property
+    def media_album_artist(self) -> str | None:
+        data = self.coordinator.data
+        return data.cast.album_artist if self._cast_active else self._track.album_artist
+
+    @property
+    def media_image_url(self) -> str | None:
+        data = self.coordinator.data
+        if (spotify := self._spotify) is not None:
+            # The Spotify entity only exposes a proxied picture path in its
+            # state, so read the real cover URL from the entity itself.
+            component = self.hass.data.get("media_player")
+            entity = component.get_entity(spotify.entity_id) if component else None
+            return getattr(entity, "media_image_url", None)
+        if self._cast_active:
+            return data.cast.image_url
+        if (pf := self._playfi) is not None:
+            host = self._rt.speaker.host
+            if pf.source == PLAYFI_AIRPLAY and not pf.image_url:
+                return playfi.airplay_image_url(pf, host, PLAYFI_IMAGE_PORT)
+            return playfi.resolve_image_url(pf.image_url, host, PLAYFI_IMAGE_PORT)
+        return self._track.image_url
+
+    @property
+    def media_image_remotely_accessible(self) -> bool:
+        # Cover art often lives on the speaker's LAN address; let HA proxy it.
+        return False
+
+    async def async_get_media_image(self) -> tuple[bytes | None, str | None]:
+        # Only the Spotify entity's URL is trusted; every other source's URL
+        # can be set by anything on the LAN, so it goes through the guarded fetch.
+        if self._spotify is not None:
+            return await super().async_get_media_image()
+        if (url := self.media_image_url) is None:
+            return None, None
+        if (pf := self._playfi) is not None and pf.source == PLAYFI_AIRPLAY:
+            # Home Assistant caches by URL, so fetching before the speaker has
+            # swapped its picture would keep the last track's for this one.
+            elapsed = time.monotonic() - self.coordinator.playfi_track_changed
+            if elapsed < AIRPLAY_ART_SETTLE:
+                await asyncio.sleep(AIRPLAY_ART_SETTLE - elapsed)
+        return await self._rt.speaker.async_get_image(url) or (None, None)
+
+    @property
+    def media_duration(self) -> int | None:
+        data = self.coordinator.data
+        if (spotify := self._spotify) is not None:
+            return spotify.attributes.get("media_duration")
+        if self._cast_active:
+            return int(data.cast.duration) if data.cast.duration else None
+        if self._playfi is not None:
+            return None
+        return data.upnp.duration
+
+    @property
+    def media_position(self) -> int | None:
+        data = self.coordinator.data
+        if (spotify := self._spotify) is not None:
+            return spotify.attributes.get("media_position")
+        if self._cast_active:
+            return int(data.cast.position) if data.cast.position is not None else None
+        if self._playfi is not None:
+            return None
+        return data.upnp.position
+
+    @property
+    def media_position_updated_at(self) -> datetime | None:
+        data = self.coordinator.data
+        if (spotify := self._spotify) is not None:
+            updated = spotify.attributes.get("media_position_updated_at")
+            return (
+                dt_util.parse_datetime(updated) if isinstance(updated, str) else updated
+            )
+        ts = data.cast.position_updated if self._cast_active else data.upnp_updated
+        if ts is None or self.media_position is None:
+            return None
+        return dt_util.utc_from_timestamp(ts)
+
+    @property
+    def shuffle(self) -> bool | None:
+        if (pf := self._playfi) is not None:
+            name = self._playfi_control(pf, "SHUFFLE")
+            return pf.selected.get(name, False) if name else None
+        mode = PLAY_MODES.get(self.coordinator.data.upnp.play_mode or "")
+        if mode is None or self._cast_active or self._spotify or self._playfi:
+            return None
+        return mode[0]
+
+    @property
+    def repeat(self) -> RepeatMode | None:
+        if (pf := self._playfi) is not None:
+            name = self._playfi_control(pf, "REPEAT")
+            if name is None:
+                return None
+            return RepeatMode.ALL if pf.selected.get(name) else RepeatMode.OFF
+        mode = PLAY_MODES.get(self.coordinator.data.upnp.play_mode or "")
+        if mode is None or self._cast_active or self._spotify or self._playfi:
+            return None
+        return mode[1]
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        data = self.coordinator.data
+        return {
+            "play_fi_medium": data.upnp.play_medium,
+            "upnp_transport_state": data.upnp.transport_state,
+            "upnp_reachable": data.upnp_reachable,
+            "cast_app_id": data.cast.app_id,
+            "cast_connected": data.cast.connected,
+            "airplay_session": data.airplay_active,
+            "spotify_entity": spotify.entity_id if (spotify := self._spotify) else None,
+            "playfi_source": data.playfi.source if data.playfi else None,
+            # Play-Fi multiroom group, from the speaker's broadcast: the
+            # leader's Play-Fi id on a member, the session holder on a leader.
+            "playfi_linked_to": data.playfi.linked if data.playfi else None,
+            "playfi_paired": data.playfi.paired if data.playfi else None,
+            # False on a model without preset buttons, which cannot hold
+            # presets; the presets card and sync leave such speakers out.
+            "preset_buttons": self._preset_buttons,
+        }
+
+    @property
+    def _label(self) -> str:
+        """The speaker's name for messages; the entity itself has no name."""
+        device = self.device_entry
+        if device is not None and (name := device.name_by_user or device.name):
+            return name
+        return self._rt.device.name
+
+    @property
+    def _preset_buttons(self) -> bool:
+        return has_preset_buttons(self._rt.device.vendor, self._rt.device.model)
+
+    def _require_preset_buttons(self) -> None:
+        if not self._preset_buttons:
+            raise ServiceValidationError(
+                f"{self._label} has no preset buttons. Play-Fi keeps favourites only "
+                "on speakers that have them, so presets cannot be saved or changed "
+                "on this speaker."
+            )
+
+    # ---- commands ------------------------------------------------------------
+
+    @_command
+    async def async_media_play(self) -> None:
+        if self._playfi is not None:
+            await async_send_transport(self._rt.speaker.host, playfi.TRANSPORT_PLAY)
+            return
+        if self._spotify is not None:
+            await self._spotify_call("media_play")
+            return
+        if self._cast_active:
+            await self._rt.cast.async_play()  # type: ignore[union-attr]
+        else:
+            await self._rt.speaker.async_play()
+
+    @_command
+    async def async_media_pause(self) -> None:
+        if self._playfi is not None:
+            await async_send_transport(self._rt.speaker.host, playfi.TRANSPORT_PAUSE)
+            return
+        if self._spotify is not None:
+            await self._spotify_call("media_pause")
+            return
+        if self._cast_active:
+            await self._rt.cast.async_pause()  # type: ignore[union-attr]
+        else:
+            await self._rt.speaker.async_pause()
+
+    @_command
+    async def async_media_stop(self) -> None:
+        if self._spotify is not None:
+            await self._spotify_call("media_pause")
+            return
+        if self._cast_active:
+            await self._rt.cast.async_stop_media()  # type: ignore[union-attr]
+        else:
+            await self._rt.speaker.async_stop()
+
+    @_command
+    async def async_media_next_track(self) -> None:
+        if self._playfi is not None:
+            await async_send_transport(self._rt.speaker.host, playfi.TRANSPORT_NEXT)
+            return
+        if self._spotify is not None:
+            await self._spotify_call("media_next_track")
+            return
+        if self._cast_active:
+            await self._rt.cast.async_next()  # type: ignore[union-attr]
+        else:
+            await self._rt.speaker.async_next()
+
+    @_command
+    async def async_media_previous_track(self) -> None:
+        if self._playfi is not None:
+            await async_send_transport(
+                self._rt.speaker.host, playfi.TRANSPORT_PREVIOUS
+            )
+            return
+        if self._spotify is not None:
+            await self._spotify_call("media_previous_track")
+            return
+        if self._cast_active:
+            await self._rt.cast.async_previous()  # type: ignore[union-attr]
+        else:
+            await self._rt.speaker.async_previous()
+
+    @_command
+    async def async_media_seek(self, position: float) -> None:
+        if self._spotify is not None:
+            await self._spotify_call("media_seek", seek_position=position)
+            return
+        if self._cast_active:
+            await self._rt.cast.async_seek(position)  # type: ignore[union-attr]
+        else:
+            await self._rt.speaker.async_seek(position)
+
+    @_command
+    async def async_set_volume_level(self, volume: float) -> None:
+        if self._rt.cast is not None and await self._rt.cast.async_set_volume(volume):
+            return
+        await self._rt.speaker.async_set_volume(round(volume * 100))
+
+    @_command
+    async def async_mute_volume(self, mute: bool) -> None:
+        if self._rt.cast is not None and await self._rt.cast.async_set_mute(mute):
+            return
+        await self._rt.speaker.async_set_mute(mute)
+
+    @_command
+    async def async_set_shuffle(self, shuffle: bool) -> None:
+        if self._playfi is not None:
+            code = playfi.TRANSPORT_SHUFFLE_ON if shuffle else playfi.TRANSPORT_SHUFFLE_OFF
+            await async_send_transport(self._rt.speaker.host, code)
+            return
+        await self._set_play_mode(shuffle, self.repeat or RepeatMode.OFF)
+
+    @_command
+    async def async_set_repeat(self, repeat: RepeatMode) -> None:
+        if self._playfi is not None:
+            # Play-Fi has only repeat on and off; repeat one turns it on.
+            code = (
+                playfi.TRANSPORT_REPEAT_OFF
+                if repeat == RepeatMode.OFF
+                else playfi.TRANSPORT_REPEAT_ON
+            )
+            await async_send_transport(self._rt.speaker.host, code)
+            return
+        await self._set_play_mode(bool(self.shuffle), repeat)
+
+    @_command
+    async def async_select_source(self, source: str) -> None:
+        preset = next((p for p in self._presets if p.label == source), None)
+        if preset is None:
+            raise HomeAssistantError(f"{self._label}: unknown preset {source!r}")
+        await self._play_preset(preset.slot)
+
+    async def _play_preset(self, slot: int) -> None:
+        """Play the preset stored in ``slot`` (its button number).
+
+        The play command takes the position in the store, which shifts when a
+        preset is added or deleted, and the speaker accepts any position. So
+        read the store fresh and map the slot to its current position.
+        """
+        presets = await self.coordinator.async_reload_presets()
+        preset = next((p for p in presets or [] if p.slot == slot), None)
+        if preset is None:
+            raise HomeAssistantError(f"{self._label}: no preset in slot {slot}")
+        host = self._rt.speaker.host
+        self.coordinator.async_expect_preset(preset)
+        await async_play_preset(host, preset.position)
+        self._entry.async_create_background_task(
+            self.hass, self._ensure_preset_started(host), f"{DOMAIN}_preset_start"
+        )
+
+    async def _ensure_preset_started(self, host: str) -> None:
+        await asyncio.sleep(PRESET_START_CHECK)
+        try:
+            if await async_get_session_state(host) == "available":
+                await async_send_transport(host, playfi.TRANSPORT_PLAY)
+        except PlayFiError:
+            _LOGGER.debug("Preset start check failed", exc_info=True)
+
+    # ---- preset writes (Play-Fi query 61) -----------------------------------
+
+    def _speaker_ids(self, entity_ids: list[str]) -> list[str]:
+        """Play-Fi device ids (lower-case UDN suffix) of this integration's
+        media players."""
+        registry = er.async_get(self.hass)
+        ids = []
+        for entity_id in entity_ids:
+            entry = registry.async_get(entity_id)
+            if entry is None or entry.platform != DOMAIN:
+                raise HomeAssistantError(f"{entity_id} is not a Play-Fi speaker of this integration")
+            ids.append(_playfi_id(entry.unique_id))
+        return ids
+
+    async def _preset_in_slot(self, slot: int) -> Preset:
+        presets = await self.coordinator.async_reload_presets()
+        if presets is None:
+            raise HomeAssistantError(f"{self._label}: could not read the presets")
+        preset = next((p for p in presets if p.slot == slot), None)
+        if preset is None:
+            raise HomeAssistantError(f"{self._label}: no preset in slot {slot}")
+        return preset
+
+    @_command
+    async def async_set_preset(
+        self,
+        slot: int,
+        volume: int | None = None,
+        shuffle: bool | None = None,
+        repeat: bool | None = None,
+        linked_speakers: list[str] | None = None,
+    ) -> None:
+        """Change a stored preset's volume, shuffle, repeat or linked speakers.
+
+        ``linked_speakers`` replaces the speakers saved with the preset; an
+        empty list unlinks them all. The preset's own speaker is never listed,
+        as with a preset saved from the button.
+        """
+        self._require_preset_buttons()
+        preset = await self._preset_in_slot(slot)
+        changes: dict[str, str | int] = {}
+        if volume is not None:
+            changes["primaryvolume"] = volume
+        if shuffle is not None:
+            changes["shufflemode"] = int(shuffle)
+        if repeat is not None:
+            changes["repeatmode"] = int(repeat)
+        if linked_speakers is not None:
+            own = _playfi_id(self._rt.device.udn)
+            ids = [i for i in self._speaker_ids(linked_speakers) if i != own]
+            level = volume if volume is not None else preset.primary_volume
+            changes["linkeddeviceids"] = playfi.join_list(ids)
+            changes["devicevolumes"] = playfi.join_list(
+                [level if level is not None else 0] * len(ids)
+            )
+        if not changes:
+            return
+        await async_save_preset(
+            self._rt.speaker.host, playfi.preset_fields(preset, **changes)
+        )
+        await self.coordinator.async_reload_presets()
+
+    @_command
+    async def async_save_preset(
+        self, slot: int, media: str | None = None, name: str | None = None
+    ) -> None:
+        """Save a Spotify playlist, album, artist or track to a preset button.
+
+        ``media`` is a Spotify URI or open.spotify.com link; without it, what
+        Spotify plays now is saved (the playlist or album it plays from, on
+        any device, including a Music Assistant group). The new record starts
+        from one the speaker saved itself, so the store must hold a preset
+        saved from a button. The button keeps its volume, shuffle and repeat;
+        linked speakers are cleared.
+        """
+        self._require_preset_buttons()
+        if media:
+            if (uri := spotify_uri(media)) is None:
+                raise HomeAssistantError(f"Not a Spotify link or URI: {media}")
+            item = SpotifyItem(uri, name)
+        else:
+            configured = self._entry.options.get(CONF_SPOTIFY_ENTITY)
+            item = now_playing(self.hass, spotify_entities(self.hass, configured))
+            if item is None:
+                raise HomeAssistantError(
+                    "Nothing is playing on Spotify; play something or give a Spotify link"
+                )
+            if name:
+                item = replace(item, name=name)
+        presets = await self.coordinator.async_reload_presets()
+        if presets is None:
+            raise HomeAssistantError(f"{self._label}: could not read the presets")
+        template = next((p for p in presets if p.slot == slot), None) or next(
+            (p for p in presets if p.service == PLAYFI_SPOTIFY), None
+        )
+        if template is None:
+            raise ServiceValidationError(
+                f"{self._label} has no favourite saved from its buttons yet, and the "
+                "speaker accepts new ones only after that. Play something on the "
+                "speaker with Spotify Connect, hold one of its preset buttons until "
+                "it confirms, then try again."
+            )
+        label = item.name or item.track or ""
+        fields = playfi.preset_fields(
+            template,
+            id=slot,
+            playlisttoken=item.uri,
+            stationid=label,
+            trackname=item.track or label,
+            artist=item.artist or "",
+            album=item.album or "",
+            imageurl=item.image_url or "",
+            trackindex=0,
+            trackoffset=0,
+            linkeddeviceids="",
+            devicevolumes="",
+        )
+        await async_save_preset(self._rt.speaker.host, fields)
+        await self.coordinator.async_reload_presets()
+
+    async def async_playfi_debug(self, document: str) -> dict[str, Any]:
+        """Send a status or group query to the speaker and return its reply."""
+        try:
+            replies = await async_debug_command(self._rt.speaker.host, document)
+        except PlayFiError as err:
+            raise HomeAssistantError(str(err)) from err
+        return {"replies": replies, "device_id": _playfi_id(self._rt.device.udn)}
+
+    @_command
+    async def async_sync_presets(self, targets: list[str]) -> None:
+        """Copy this speaker's presets to other speakers, slot for slot.
+
+        Linked speakers are not copied: a copied preset plays on its own
+        speaker. The targets' other slots are left alone. Each target must
+        already hold a preset saved from a button, and a slot that is new on a
+        target lights its button only after it is pressed there once.
+        """
+        presets = await self.coordinator.async_reload_presets()
+        if not presets:
+            raise HomeAssistantError(f"{self._label}: no presets to copy")
+        registry = er.async_get(self.hass)
+        failures: list[str] = []
+        skipped: list[str] = []
+        copied = 0
+        for entity_id in targets:
+            reg = registry.async_get(entity_id)
+            entry = (
+                self.hass.config_entries.async_get_entry(reg.config_entry_id)
+                if reg is not None and reg.platform == DOMAIN and reg.config_entry_id
+                else None
+            )
+            if entry is None or getattr(entry, "runtime_data", None) is None:
+                raise HomeAssistantError(f"{entity_id} is not a loaded Play-Fi speaker of this integration")
+            if entry.entry_id == self._entry.entry_id:
+                continue
+            target = entry.runtime_data
+            if not has_preset_buttons(target.device.vendor, target.device.model):
+                skipped.append(target.device.name)
+                continue
+            copied += 1
+            failures += await async_copy_presets(
+                presets, target, only_changed=False
+            )
+        if skipped:
+            _LOGGER.info(
+                "Not copying presets to %s: no preset buttons", ", ".join(skipped)
+            )
+        if failures:
+            raise HomeAssistantError(
+                "Some presets were not copied. A speaker accepts presets only after "
+                "one has been saved with its own preset button: " + "; ".join(failures)
+            )
+        if skipped and not copied:
+            raise ServiceValidationError(
+                f"Nothing copied: {', '.join(skipped)} "
+                f"{'has' if len(skipped) == 1 else 'have'} no preset buttons and "
+                "cannot hold presets."
+            )
+
+    @staticmethod
+    def _preset_slot(media_type: MediaType | str, media_id: str) -> int | None:
+        """The slot a play_media request names, or None if it is not a preset."""
+        if media_id.startswith(PRESET_URI_PREFIX):
+            value = media_id.removeprefix(PRESET_URI_PREFIX)
+        elif media_type == MEDIA_TYPE_PRESET:
+            value = media_id
+        else:
+            return None
+        try:
+            return int(value)
+        except ValueError:
+            raise HomeAssistantError(f"Invalid preset {media_id!r}") from None
+
+    async def _set_play_mode(self, shuffle: bool, repeat: RepeatMode) -> None:
+        if shuffle:
+            # UPnP has no "shuffle + repeat one"; fall back to shuffle + repeat all.
+            mode = "SHUFFLE_NOREPEAT" if repeat == RepeatMode.OFF else "SHUFFLE"
+        else:
+            mode = {
+                RepeatMode.OFF: "NORMAL",
+                RepeatMode.ALL: "REPEAT_ALL",
+                RepeatMode.ONE: "REPEAT_ONE",
+            }[repeat]
+        await self._rt.speaker.async_set_play_mode(mode)
+
+    @_command
+    async def async_play_media(
+        self, media_type: MediaType | str, media_id: str, **kwargs: Any
+    ) -> None:
+        if (slot := self._preset_slot(media_type, media_id)) is not None:
+            await self._play_preset(slot)
+            return
+        title: str | None = (kwargs.get("extra") or {}).get("title")
+        mime = "audio/mpeg"
+        if media_source.is_media_source_id(media_id):
+            item = await media_source.async_resolve_media(
+                self.hass, media_id, self.entity_id
+            )
+            media_id, mime = item.url, item.mime_type
+        media_id = async_process_play_media_url(self.hass, media_id)
+        if self._rt.cast is not None and await self._rt.cast.async_play_url(
+            media_id, mime, title
+        ):
+            return
+        await self._rt.speaker.async_play_url(media_id, title or "Home Assistant", mime)
+
+    async def async_browse_media(
+        self,
+        media_content_type: MediaType | str | None = None,
+        media_content_id: str | None = None,
+    ) -> BrowseMedia:
+        if media_content_id == PRESETS_DIRECTORY:
+            return self._browse_presets(
+                await self.coordinator.async_reload_presets() or []
+            )
+        root = await media_source.async_browse_media(
+            self.hass,
+            media_content_id,
+            content_filter=lambda item: item.media_content_type.startswith("audio/"),
+        )
+        if media_content_id is None and self._presets and root.children is not None:
+            folder = self._browse_presets(self._presets)
+            folder.children = None
+            root.children.insert(0, folder)
+        return root
+
+    def _browse_presets(self, presets: list[Preset]) -> BrowseMedia:
+        return BrowseMedia(
+            title="Presets",
+            media_class=MediaClass.DIRECTORY,
+            media_content_id=PRESETS_DIRECTORY,
+            media_content_type=MEDIA_TYPE_PRESET,
+            can_play=False,
+            can_expand=True,
+            children_media_class=MediaClass.PLAYLIST,
+            children=[
+                BrowseMedia(
+                    title=p.label,
+                    media_class=MediaClass.PLAYLIST,
+                    media_content_id=f"{PRESET_URI_PREFIX}{p.slot}",
+                    media_content_type=MEDIA_TYPE_PRESET,
+                    can_play=True,
+                    can_expand=False,
+                )
+                for p in presets
+            ],
+        )

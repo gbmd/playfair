@@ -1,0 +1,5 @@
+# Pins Home Assistant 2026.2.3, the minimum version in hacs.json.
+pytest-homeassistant-custom-component==0.13.316
+PyChromecast>=14.0.0
+pytest-cov
+ruff

@@ -1,0 +1,204 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Play-Fi speaker",
+        "description": "Enter the IP address or hostname of your DTS Play-Fi speaker. Supported models are listed in the documentation; other Play-Fi devices can be added as well, experimentally.",
+        "data": {
+          "host": "Host"
+        }
+      },
+      "confirm": {
+        "description": "Set up {name} at {host}?"
+      },
+      "confirm_move": {
+        "title": "Speaker address changed",
+        "description": "{name} no longer answers at {old_host}, and a device at {new_host} claims to be it. Discovery messages are not authenticated, so only continue if you expected this speaker to get a new address. Move {name} to {new_host}?"
+      },
+      "confirm_unknown": {
+        "title": "Set up {name}? (experimental)",
+        "description": "{name} ({host}) is a Play-Fi device that is not on the supported devices list (reported as {vendor} {model}). It may work fully, partly or not at all. If you try it, please share its diagnostics in an issue so it can be added to the list."
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach a Play-Fi speaker at that address."
+    },
+    "abort": {
+      "already_configured": "This speaker is already configured.",
+      "already_in_progress": "Setup for this speaker is already in progress.",
+      "cannot_connect": "Could not reach the speaker.",
+      "speaker_moved": "The speaker's address was updated.",
+      "unsupported_device": "This Play-Fi device is not on the supported devices list. Add it by hand, or turn on experimental discovery in the options of a configured speaker."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "playfi_firmware": {
+        "name": "Play-Fi firmware"
+      },
+      "cast_firmware": {
+        "name": "Chromecast firmware"
+      },
+      "presets": {
+        "name": "Presets"
+      },
+      "playfi_session": {
+        "name": "Play-Fi session",
+        "state": {
+          "available": "Available",
+          "updating": "Updating",
+          "paired": "Paired",
+          "linked": "Linked"
+        }
+      },
+      "headfi_input": {
+        "name": "Headphone/line input"
+      },
+      "crossover": {
+        "name": "Crossover"
+      },
+      "autopower": {
+        "name": "Auto power"
+      }
+    },
+    "binary_sensor": {
+      "update_available": {
+        "name": "Firmware update available"
+      },
+      "cast_enabled": {
+        "name": "Chromecast built-in enabled"
+      }
+    },
+    "event": {
+      "session_started": {
+        "name": "Session started",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "preset": "Preset",
+              "spotify_connect": "Spotify Connect",
+              "airplay": "AirPlay",
+              "other": "Other service",
+              "resumed": "Resumed"
+            }
+          }
+        }
+      }
+    },
+    "text": {
+      "speaker_name": {
+        "name": "Speaker name"
+      }
+    },
+    "button": {
+      "power_cycle": {
+        "name": "Power-cycle"
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Play-Fi speaker options",
+        "description": "Spotify Connect plays on the speaker itself, so only Spotify knows the track. Any Spotify account set up in Home Assistant that is playing on this speaker is shown automatically. Pick an entity here only to limit it to one account.",
+        "data": {
+          "spotify_entity": "Spotify entity",
+          "power_switch": "Power switch",
+          "share_presets": "Share favourites",
+          "discover_unknown": "Discover other Play-Fi devices (experimental)"
+        },
+        "data_description": {
+          "spotify_entity": "Leave empty to detect automatically. Requires the Spotify integration.",
+          "power_switch": "Optional. The smart plug the speaker is plugged into. Adds a Power-cycle button, which switches it off for 10 seconds and on again: the only way found to recover a hung speaker.",
+          "share_presets": "When on, a favourite saved or changed on this speaker is copied to every other speaker that has this on (and the other way round). Copies play the same thing but are not linked to other speakers. Use the Sync favourites action once to start everyone from the same set. Has no effect on a speaker without preset buttons.",
+          "discover_unknown": "When on (on any speaker), Home Assistant also offers Play-Fi devices of other brands and models that are not on the supported devices list. Takes effect the next time such a device announces itself, at the latest after a restart."
+        }
+      }
+    }
+  },
+  "services": {
+    "set_preset": {
+      "name": "Set preset",
+      "description": "Changes a preset stored on the speaker: its volume, shuffle, repeat or the speakers saved with it.",
+      "fields": {
+        "slot": {
+          "name": "Slot",
+          "description": "The preset's slot (button) number, as shown in its name."
+        },
+        "volume": {
+          "name": "Volume",
+          "description": "The volume stored with the preset, on the speaker's own scale (presets saved from the button use -25)."
+        },
+        "shuffle": {
+          "name": "Shuffle",
+          "description": "Play the preset shuffled."
+        },
+        "repeat": {
+          "name": "Repeat",
+          "description": "Repeat the preset."
+        },
+        "linked_speakers": {
+          "name": "Linked speakers",
+          "description": "Replaces the speakers saved with the preset. Leave empty to unlink them all. The speaker does not join them when it plays the preset; this is stored information only."
+        }
+      }
+    },
+    "save_preset": {
+      "name": "Save preset",
+      "description": "Saves a Spotify playlist, album, artist or track to a preset button, also while the speaker plays in a group. Without a link it saves what Spotify plays now. The speaker must have preset buttons and already hold one favourite saved with them.",
+      "fields": {
+        "slot": {
+          "name": "Slot",
+          "description": "The button to save to, 1 to 5. Its volume, shuffle and repeat are kept."
+        },
+        "media": {
+          "name": "Spotify link",
+          "description": "A Spotify URI or open.spotify.com link. Leave empty to save what Spotify plays now (the playlist or album it plays from)."
+        },
+        "name": {
+          "name": "Name",
+          "description": "The name to show for the preset. Defaults to the playlist, album or artist name."
+        }
+      }
+    },
+    "sync_presets": {
+      "name": "Sync presets",
+      "description": "Copies the targeted speaker's presets to other speakers, slot for slot, without linked speakers. Other slots on those speakers are left alone.",
+      "fields": {
+        "targets": {
+          "name": "Copy to",
+          "description": "The speakers to copy the presets to. Each needs one preset saved from its button first, and a slot that is new there lights its button only after it is pressed once. Speakers without preset buttons are skipped."
+        }
+      }
+    },
+    "playfi_debug": {
+      "name": "Play-Fi debug query",
+      "description": "For protocol investigation: sends one Play-Fi query to the speaker and returns its reply. Allowed: the status query (1), the group queries (8, 9, 10) and the link queries (32, 33).",
+      "fields": {
+        "document": {
+          "name": "Document",
+          "description": "One <api> document with a single <query> of 1, 8, 9, 10, 32 or 33."
+        }
+      }
+    }
+  },
+  "issues": {
+    "firmware_behind": {
+      "title": "{name} runs older Play-Fi firmware",
+      "description": "{name} runs Play-Fi firmware {version}, while another {model} speaker of yours runs {newest}. Older builds have shown stuck Spotify Connect sessions. Update it in the DTS Play-Fi app (speaker settings), or with a USB stick from the manufacturer. This notice disappears once the speaker reports the newer version."
+    },
+    "speaker_hung": {
+      "title": "{name} is on the network but not responding",
+      "description": "{name} ({host}) keeps broadcasting on the network, but its media renderer has not answered for more than 5 minutes. This hang only clears with a power cycle: unplug it for 10 seconds, or press its Power-cycle button if you set a power switch in the integration's options. The notice disappears once the speaker answers again."
+    },
+    "speaker_unreachable": {
+      "title": "{name} is not responding",
+      "description": "{name} ({host}) has not answered for more than 5 minutes and is not broadcasting either. It may be switched off, out of Wi-Fi range, or on a new address (rediscovery updates the address automatically). If it is on, power-cycle it. The notice disappears once the speaker answers again."
+    },
+    "unknown_device": {
+      "title": "Support for {name} is experimental",
+      "description": "{name} reports itself as {vendor} {model}. {status} Some features may not work. Please open an issue with this speaker's diagnostics download so it can be verified. This notice disappears once the device is fully supported."
+    }
+  }
+}

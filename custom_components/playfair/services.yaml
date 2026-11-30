@@ -1,0 +1,75 @@
+set_preset:
+  target:
+    entity:
+      integration: playfair
+      domain: media_player
+  fields:
+    slot:
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 5
+          mode: box
+    volume:
+      selector:
+        number:
+          min: -60
+          max: 30
+          mode: box
+    shuffle:
+      selector:
+        boolean:
+    repeat:
+      selector:
+        boolean:
+    linked_speakers:
+      selector:
+        entity:
+          integration: playfair
+          domain: media_player
+          multiple: true
+save_preset:
+  target:
+    entity:
+      integration: playfair
+      domain: media_player
+  fields:
+    slot:
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 5
+          mode: box
+    media:
+      selector:
+        text:
+    name:
+      selector:
+        text:
+sync_presets:
+  target:
+    entity:
+      integration: playfair
+      domain: media_player
+  fields:
+    targets:
+      required: true
+      selector:
+        entity:
+          integration: playfair
+          domain: media_player
+          multiple: true
+playfi_debug:
+  target:
+    entity:
+      integration: playfair
+      domain: media_player
+  fields:
+    document:
+      required: true
+      example: "<api><query>1</query></api>"
+      selector:
+        text:
+          multiline: true

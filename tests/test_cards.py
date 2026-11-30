@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from homeassistant.core import HomeAssistant
 
-from custom_components.loewe_klang import cards
-from custom_components.loewe_klang.cards import (
+from custom_components.playfair import cards
+from custom_components.playfair.cards import (
     CARDS_FILE,
     FRONTEND_DIR,
     FRONTEND_URL,
@@ -19,11 +19,7 @@ from custom_components.loewe_klang.cards import (
 async def test_cards_are_served_and_loaded(hass: HomeAssistant) -> None:
     """The file is served and added to the frontend with a versioned URL."""
     hass.http = MagicMock(async_register_static_paths=AsyncMock())
-    integration = MagicMock(version="1.2.3")
-    with (
-        patch.object(cards, "async_get_integration", AsyncMock(return_value=integration)),
-        patch.object(cards, "add_extra_js_url") as add_url,
-    ):
+    with patch.object(cards, "add_extra_js_url") as add_url:
         await cards.async_register_cards(hass)
 
     config = hass.http.async_register_static_paths.await_args.args[0][0]
@@ -31,7 +27,19 @@ async def test_cards_are_served_and_loaded(hass: HomeAssistant) -> None:
     assert config.path == str(FRONTEND_DIR)
     assert config.cache_headers is True
     # The loader, not the cards: see test_cards_load_after_the_app.
-    add_url.assert_called_once_with(hass, f"{FRONTEND_URL}/{LOADER_FILE.name}?v=1.2.3")
+    version = cards.cards_version()
+    add_url.assert_called_once_with(hass, f"{FRONTEND_URL}/{LOADER_FILE.name}?v={version}")
+
+
+def test_card_version_follows_the_files(tmp_path) -> None:
+    """Changed card code gets a new URL, so browsers do not keep the old one."""
+    loader, script = tmp_path / "loader.js", tmp_path / "cards.js"
+    loader.write_text("a")
+    script.write_text("b")
+    with patch.object(cards, "LOADER_FILE", loader), patch.object(cards, "CARDS_FILE", script):
+        before = cards.cards_version()
+        script.write_text("c")
+        assert cards.cards_version() != before
 
 
 def test_cards_load_after_the_app() -> None:
@@ -64,4 +72,4 @@ def test_cards_are_all_registered() -> None:
     """Every card class is listed for the card picker."""
     source = CARDS_FILE.read_text(encoding="utf-8")
     for card in ("player", "mini", "status"):
-        assert f'"loewe-klang-{card}-card"' in source
+        assert f'"playfair-{card}-card"' in source

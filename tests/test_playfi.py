@@ -13,10 +13,10 @@ from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.loewe_klang import playfi
-from custom_components.loewe_klang.const import DOMAIN
-from custom_components.loewe_klang.const import PLAYFI_BLOWFISH_KEY as KEY
-from custom_components.loewe_klang.playfi_client import PlayFiListener
+from custom_components.playfair import playfi
+from custom_components.playfair.const import DOMAIN
+from custom_components.playfair.const import PLAYFI_BLOWFISH_KEY as KEY
+from custom_components.playfair.playfi_client import PlayFiListener
 
 from .conftest import CAST_UUID, HOST, UDN, FakePlayFiListener
 
@@ -186,7 +186,7 @@ def test_listener_does_not_decrypt_frame_over_size_cap() -> None:
 def test_listener_stops_decrypting_a_flood_then_recovers() -> None:
     clock = [1000.0]
     with patch(
-        "custom_components.loewe_klang.playfi_client.time.monotonic",
+        "custom_components.playfair.playfi_client.time.monotonic",
         side_effect=lambda: clock[0],
     ):
         listener, _states = _listener()
@@ -206,7 +206,7 @@ def test_listener_never_drops_normal_broadcast_cadence() -> None:
     # Three frame variants at once, every 2.4 s, for ten minutes.
     clock = [1000.0]
     with patch(
-        "custom_components.loewe_klang.playfi_client.time.monotonic",
+        "custom_components.playfair.playfi_client.time.monotonic",
         side_effect=lambda: clock[0],
     ):
         listener, states = _listener()
@@ -264,7 +264,7 @@ async def test_unchanged_announce_keeps_metadata_grace_running(
     state = playfi.parse_announce(ANNOUNCE_XML)
     clock = [1000.0]
     with patch(
-        "custom_components.loewe_klang.coordinator.time.monotonic",
+        "custom_components.playfair.coordinator.time.monotonic",
         side_effect=lambda: clock[0],
     ):
         FakePlayFiListener.instance.push(state)
@@ -288,3 +288,38 @@ def test_source_name() -> None:
     assert playfi.source_name("none") is None
     assert playfi.source_name("") is None
     assert playfi.source_name(None) is None
+
+
+MEMBER = (
+    "<api><phoruslink><event><type>msg-phorus-broadcast-device-status</type>"
+    "<payload><deviceid>62b600000011</deviceid><ipaddress>192.0.2.39</ipaddress>"
+    "<name>Flur</name><extin>Spotify</extin><paired></paired>"
+    "<linked>62B600000012</linked><pstate>0</pstate><volume>30</volume>"
+    "</payload></event></phoruslink></api>"
+)
+LEADER = (
+    "<api><phoruslink><event><type>msg-phorus-broadcast-device-status</type>"
+    "<payload><deviceid>62b600000012</deviceid><ipaddress>192.0.2.42</ipaddress>"
+    "<metadata><trackname>Zina</trackname><msource>spotify_media</msource></metadata>"
+    "<paired>666.666.666.666</paired><linked></linked><pstate>1</pstate>"
+    "</payload></event></phoruslink></api>"
+)
+
+
+def test_parse_announce_multiroom_group() -> None:
+    """Captured on hardware while a favourite button had grouped three speakers."""
+    member = playfi.parse_announce(MEMBER)
+    assert member.linked == "62b600000012"
+    assert member.paired is None
+    leader = playfi.parse_announce(LEADER)
+    assert leader.linked is None
+    assert leader.paired == "666.666.666.666"
+
+
+def test_announced_volume() -> None:
+    xml = MEMBER.replace("<volume>30</volume>", "<volume>255</volume><vi>20</vi>")
+    state = playfi.parse_announce(xml)
+    assert state.volume == 255 and state.volume_internal == 20
+    assert playfi.announced_volume(state) == (20, True)
+    assert playfi.announced_volume(playfi.parse_announce(MEMBER)) == (30, False)
+    assert playfi.announced_volume(playfi.PlayFiState()) == (None, None)

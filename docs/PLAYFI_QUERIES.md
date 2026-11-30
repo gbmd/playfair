@@ -1,0 +1,243 @@
+# Play-Fi control queries
+
+Reference for the `<query>` IDs the speaker's control port (TCP 10113) accepts.
+Framing and cipher are in [PLAYFI_CONTROL.md](PLAYFI_CONTROL.md); this file
+describes what each ID does and what it returns.
+
+The integration uses 23 (rename), 31 (transport, including shuffle and repeat), 56
+(volume), 60, 61 and 66 (read, write and play presets) and the reads 1, 37, 71
+and 80. Everything else is documented for completeness. The integration
+refuses to build any other query (`playfi.SAFE_QUERIES`). The one exception is
+the `playfi_debug` action, which sends a hand-written status, group or link
+query (1, 8, 9, 10, 32 or 33) and can change stored groups.
+
+## Request and reply shape
+
+A request is an `<api>` document with the query ID and the command's own
+children:
+
+```xml
+<api><query>31</query><transport>6</transport></api>
+```
+
+A reply is an `<api>` document whose element is named after the command:
+
+```xml
+<api><transport>granted</transport></api>
+```
+
+The result value is `granted`, `denied`, or one of the `denied-*` reasons
+(`denied-full`, `denied-cleanup`, `denied-pairing-not-allowed`,
+`denied-windows-nopremium`, `denied-windows-deviceupdating`).
+
+`granted` means the speaker accepted the document. It does **not** mean the
+command had an effect: several handlers reply `granted` without validating
+their arguments, and some commands are accepted and silently dropped.
+
+## Risk levels
+
+| Mark | Meaning |
+| --- | --- |
+| **Read** | Returns data and does not change state. Safe to poll. |
+| **Ack** | Replies `granted` or `denied` to a bare query. Effect unknown. |
+| **Write** | Changes speaker state. |
+| **Disruptive** | Can reboot, sleep or disconnect the speaker. |
+
+Treat every **Ack** row as a possible write.
+
+## Queries used by the integration
+
+| ID | Reply element | Risk | Notes |
+| --- | --- | --- | --- |
+| 1 | `status` | Read | Session state. See [Session plumbing](#session-plumbing). |
+| 23 | `change_name` | Write | Rename the speaker. See [Identity and network](#identity-and-network). |
+| 31 | `transport` | Write | Transport control. `<transport>` takes `0` shuffle-on, `1` shuffle-off, `2` repeat-on, `3` repeat-off, `4` previous, `5` next, `6` play, `7` pause. |
+| 37 | `headfi` | Read | Headphone/line input. See [Audio settings](#audio-settings). |
+| 56 | `remote_volumes_request` | Write | Remote volume. `<remotevolumes>` carries `<deviceids>`, `<volumes>` and `<internalvolumes>`, each a colon-separated list. A volume of `255` mutes. The integration implements this but does not call it; master volume goes through Cast or UPnP. |
+| 60 | `presetmanagement` | Read | Preset store. See [Presets](#presets). |
+| 61 | `presetmanagement` | Write | Save, update or delete a preset. See [Presets](#presets). |
+| 66 | `presetindexplay` | Write | Play a preset. See [Presets](#presets). |
+| 71 | `get_crossover` | Read | Crossover. See [Audio settings](#audio-settings). |
+| 80 | `cast` | Read | Cast state and version. See [Cast, firmware and cloud services](#cast-firmware-and-cloud-services). |
+
+## Presets
+
+| ID | Reply element | Risk | Notes |
+| --- | --- | --- | --- |
+| 60 | `presetmanagement` | **Read** | Returns the stored presets. Each preset arrives in its own `<presetmanagement>` element with `index`, `count` and a `<preset-NNN>` child holding `id`, `playlisttoken`, `artist`, `album`, `trackname`, `service`, `linkeddeviceids`, `devicevolumes`, `primaryvolume`, `shufflemode` and `repeatmode`. The `id` is the preset's slot, not its position: a store can return ids 1, 2 and 5 at indexes 0 to 2. The request's `<index>`/`<count>` are ignored; the whole store is always returned. A speaker with no presets answers `resultcode` 1 and `denied`. Titles are escaped more than once in places (`&amp;apos;`, up to three levels seen); the integration unescapes until the text stops changing. |
+| 61 | `presetmanagement` | **Write** | Saves, updates or deletes a preset. The record goes flat inside `<presetmanagement>`: `<api><query>61</query><presetmanagement><id>3</id><playlisttoken>…</playlisttoken>…</presetmanagement></api>`. Writing back the exact record query 60 returned, with only the changed fields replaced, is accepted (verified). The document carries the full preset record (`id`, `playlisttoken`, `artist`, `album`, `trackname`, `imageurl`, `service`, `stationid`, `serviceicon`, `extra`, `contenttype`, `trackindex`, `trackoffset`, `shufflemode`, `repeatmode`, `username`, `clmode`, `sqt`, `primaryvolume`, `linkeddeviceids`, `devicevolumes`). A document with only `<id>` deletes that slot. The integration never sends this form: it has no delete action. Persisted fields are `primaryvolume`, `shufflemode`, `repeatmode`, `clmode`, `sqt` and, on create, the metadata fields; `trackoffset`, `contenttype`, `extra` and `username` are not persisted. The `playlisttoken` is not validated at save time. Only `service` `spotify_media` is accepted; other sources are rejected. The first preset on a unit has to be created from the physical preset button, after which 61 can create and update slots. A unit without preset buttons (Philips TAW6505) answers 60 with `denied` and refuses 61 the same way, so it never holds presets. A slot created over the network does not light its physical button until that slot is activated once from the button. Delete is a runtime change and can be undone by a reboot or a cloud sync. |
+| 66 | `presetindexplay` | Write | Plays a preset: `<api><query>66</query><presetindexplay><presetindex>N</presetindex></presetindexplay></api>`. `N` is the **1-based position in the 60 store order**, not the slot `id`. The ack does not validate the value: free and out-of-range positions also reply `granted`. Playback is local to the addressed speaker; a peer named in the preset's `linkeddeviceids` is not joined. A `granted` does not mean playback started: a unit that stays `available` (query 1) afterwards, for example because the Spotify account is busy elsewhere, starts once sent transport play (31, code 6); a unit on its AUX input does not start at all. |
+
+`linkeddeviceids` and `devicevolumes` are colon-separated lists in matching
+order: lower-case Play-Fi device ids (the UDN suffix, e.g. `aabbccddeeff`, not
+the AirPlay `deviceID`) and signed volumes on the `primaryvolume` scale, where
+negative means attenuation. A preset saved from the physical button lists the
+speakers that were grouped at the time and omits the saving unit itself; a
+preset written with 61 stores the lists verbatim, including the unit itself or
+ids that do not exist. **Playing the preset with 66 ignores both lists**: they
+are stored metadata, not a group.
+
+The UPnP `ListPresets` and `SelectPreset` actions are reported to return 501 (see
+[PROTOCOL.md](PROTOCOL.md)). This has not been reproduced in the repository's tests, so treat it as unverified. The integration does not use them; query 60 and 66 are the local route to presets.
+
+## Grouping and multichannel
+
+| ID | Reply element | Risk |
+| --- | --- | --- |
+| 8 | `group_add_device` | Write |
+| 9 | `group_remove_device` | Write |
+| 10 | `group_edit_device` | Ack |
+| 11 | — | Ack, no reply |
+| 12 | — | Ack, no reply |
+| 13 | `add_multichannel` | Write |
+| 14 | `remove_multichannel` | Write |
+| 15 | `rename_multichannel` | Write |
+| 40 | `swap_multichannel` | Ack |
+| 18 to 21 | `service_group_add`, `service_group_remove`, `service_group_edit`, `service_group_rename` | Write |
+
+The group document is:
+
+```xml
+<api><query>8</query><deviceid>DEVICE</deviceid><group><name>NAME</name>
+<oldname></oldname><channel>0</channel><leader>LEADER</leader></group></api>
+```
+
+8 and 9 edit a stored device-group definition. They reply with their element,
+but a successful reply does not create the live audio link: the document only
+updates the stored group, and the speaker acknowledges it before any join is
+made. The same applies to the service-group forms 18 to 21; 18 and 20 carry a
+`servicetype` (for example `servicetype-spotify-connect`) and one
+`<deviceid-NNN>` child per member.
+
+### Live multiroom link
+
+The live join is not a `<query>`. 32 and 33 reply `denied` and have no effect,
+and a one-shot 10113 connection cannot form or break a group. The Play-Fi app
+uses a persistent mutual-TLS session on TCP `10109` instead, which needs a
+Phorus client certificate; it is not used by the integration. See
+[PLAYFI_CONTROL.md](PLAYFI_CONTROL.md#multiroom-grouping).
+
+### Starting a group from the network
+
+The only network query that starts a preset is 66, and it plays on the local
+speaker only; it does not use the preset's `linkeddeviceids` (see above). The
+multiroom preset start that the physical favourite button performs is a
+speaker-internal action, not a `<query>`. No network-triggered way to start a
+preset with its linked members was found.
+
+### Reading the live group
+
+There is no query that returns the live group. Query 1 only reports the local
+state (`available`, `updating`, `paired`, `linked`). The live membership is in
+the UDP 10102 status broadcast: a member carries the leader's Play-Fi id in
+`<linked>` (and the leader's service in `<extin>`, e.g. `Spotify`); the leader
+has an empty `<linked>` and its session holder in `<paired>`
+(`666.666.666.666` for a session started from a favourite button). A speaker on
+its own has both empty. `777.777.777.777` also appears in `<paired>`, meaning
+no usable phone address.
+Membership is reconstructed by collecting announces whose `<linked>` names the
+same leader; no single message lists every member.
+
+Seen on hardware: pressing a favourite button whose preset lists
+`linkeddeviceids` forms such a group within about 20 seconds. The
+`linkeddeviceids` in a preset (ID 60) is the stored device list for that
+preset, not the live group.
+
+## Audio settings
+
+| ID | Reply element | Risk | Notes |
+| --- | --- | --- | --- |
+| 24 | `rcn` and `dspdelay` | **Write; disruptive** | Rear-channel wireless link (RCN) configuration. The document carries `<rcn>` with `ssid`, `security`, `password`, `channel`, `timeout` and `latency`. The reply also reports the current DSP delay, which is model specific (10 on mr1, 74 on mr5, 107 on mr3). A bare query can end the active session and take the UPnP renderer down until a power cycle. Do not send it. |
+| 25 to 27, 75, 77, 78 | `rcn` | Ack | RCN distance, level, `htenable` and `channelbitmask` variants. |
+| 36 | `dspdelay` | Ack | `<dspdelay><delayms>N</delayms></dspdelay>`. |
+| 67 | `multichanneldelay` | Ack | `<multichanneldelay>` with `deviceid`, `channel` and `delayms`. |
+| 69 | `audiochannel_configuration` | **Read** on mr3, **disruptive** on mr1 and mr5 | Replies `<configuration>N</configuration>` and `<result>`. On mr1 and mr5 it timed out and the speaker closed every port for a few minutes. Do not send it to mr1 or mr5. |
+| 70 | `set_crossover` | Ack | `<set_crossover>N</set_crossover>`. |
+| 71 | `get_crossover` | **Read** | Replies `<get_crossover>N</get_crossover>`. Returned 0 on every model tested. |
+| 72 | `stereopair_attribute_balance` | Ack | `<multichannel><balance>N</balance></multichannel>`. |
+| 76 | `rcn` and `htenabled` | **Write — do not poll** | Replies `<rcn><htenabled>N</htenabled></rcn>`, but a bare query is not a pure read: the same unit returned `htenabled` 0 on one call and 1 on the next, and an integration build that polled 76 every 60 s left every unit reporting 1, solo MR1s included. Treat it as toggling the home theater (rear channel) flag. No safe way to read the flag is known. |
+| 34, 35, 39 | `headfi` | Ack | `<headfi>` with `deviceid`, `input` and `headphoneonly`. |
+| 37 | `headfi` | **Read** | Replies the current headphone/line input, e.g. `<headfi>AUX</headfi>`; the Philips TAW6505 reports `<headfi>AUX_IN</headfi>`. Treat the value as a model-specific label. |
+| 38 | `headfi` | Ack | Replied `denied`. |
+| 16 | `audio_cue` | Ack | `<audiocue>` with an optional `<channel>`. |
+
+## Identity and network
+
+| ID | Reply element | Risk | Notes |
+| --- | --- | --- | --- |
+| 82 | `get_friendly_name` | **Read** | Replies `<get_friendly_name><response>granted</response><friendlyname>NAME</friendlyname></get_friendly_name>`. The name comes from a file written at boot, so it can be stale after a rename and can fall back to the model default. Use UPnP `description.xml` or the AirPlay `/info` plist for the current name. |
+| 23 | `change_name` | Write | Renames the speaker. The document is `<api><query>23</query><application><name>NAME</name><sessionid>0</sessionid></application></api>`; the reply element is `change_name`. The handler always replies `granted` without checking the result. |
+| 74 | `networkqualitysettingresponse` | Ack | `<networkqualitysetting>N</networkqualitysetting>`. |
+| 73 | `connection_enable` | Ack | `<connectionenable>N</connectionenable>`. |
+| 17 | `remote_volume` | Ack | `<remotevolume>VALUE</remotevolume>`. |
+| 28 | `powermode` | Ack, possibly disruptive | `<powermode>N</powermode>`. |
+| 22 | `stop_redist` | Ack | Bare query. |
+
+## Cast, firmware and cloud services
+
+| ID | Reply element | Risk | Notes |
+| --- | --- | --- | --- |
+| 79 | `cast` | Ack | `<cast><response>granted</response></cast>`. |
+| 80 | `cast` | **Read** | Replies `<cast><response>granted</response><castenable>N</castenable><castdevicereportingenable>N</castdevicereportingenable><castversion>N</castversion></cast>`. `castversion` 156 is Cast build `1.56.310669`. `-1` means not set: every tested unit reports `castdevicereportingenable` -1. |
+| 81 | `cast` | Ack | `<cast><response>granted</response></cast>`. |
+| 62, 63, 64, 65 | `castplaybackstart`, `castplaybackpause`, `castplaybackstop`, `castplaybackmetadata` | Ack | Accepted but discarded by the speaker; a `granted` does not mean playback changed. |
+| 41 | `deviceupdate` | **Disruptive** | `<deviceupdate>` with `deviceid`, `updateuri`, `updateversion`, `updatecasturi` and `updatecastversion`. Reboots the speaker into the update path. |
+| 42, 43, 44, 83 | `deviceupdate` | Ack | Update status and abort actions. Reply `<deviceupdate><response>RESULT</response><updatemode>N</updatemode></deviceupdate>`. |
+| 45 to 48, 51, 58, 59 | `alexa_*` | Ack | Alexa account, locale, sound and microphone settings. |
+| 49 | `musicservicelogin` | Ack | `<musicservicelogin>` with `service`, `username`, `password` and `profileid`. |
+| 50 | `slingplayback` | Ack | Full now-playing record handoff. |
+| 57 | `hostpowersleepmoderesponse` | **Disruptive** | `<hostpowersleepmode><enable>N</enable></hostpowersleepmode>`. `enable` 1 keeps the unit awake; `0` and `2` put it to sleep. This is not the ~10-minute auto standby. |
+
+## Session plumbing
+
+| ID | Reply element | Notes |
+| --- | --- | --- |
+| 0 | `mode` | Replies `ssl-nb`. |
+| 1 | `status` | **Read.** Replies `available`, `updating`, `paired` or `linked`. `paired` means the unit holds a session, `linked` means it is a member of a multiroom group. |
+| 2 | `negotiate` | |
+| 3 | `cancel` | Cancels a negotiation. Document is `<api><query>3</query><source>SOURCE</source><deviceid>ID</deviceid><devicemake>MAKE</devicemake><devicemodel>MODEL</devicemodel><devicename>NAME</devicename><deviceappalias>ALIAS</deviceappalias></api>`. |
+| 4 | `custom1` | Replies `?`. |
+| 7 | `end` | Replies `ok`. |
+| 32, 33 | `remotelink`, `remoteunlink` | Replied `denied`. |
+
+## No reply
+
+IDs 5, 6, 29, 30, 52 to 55 and everything from 84 up return nothing to a bare
+query. 5 and 6 are unused IDs. 29 and 30 answer Alexa documents on firmware
+`50871009`. The rest need parameters or are unused. "No reply" is not the same
+as "no effect".
+
+## Other interfaces
+
+| Where | Finding |
+| --- | --- |
+| UPnP SCPD (`AVTransport.xml`, `RendererControl.xml`, `ConnectionManager.xml`) | The full action lists are served. Nothing beyond what [PROTOCOL.md](PROTOCOL.md) covers. |
+| UPnP `QPlayQueueService.xml` | `SetNetwork` (SSID, key, auth and cipher algorithms), `QPlayAuth`, `InsertTracks`, `RemoveTracks`, `GetTracksInfo`, `GetTracksCount`, `GetMaxTracks`. Not used. |
+| TCP 81 `/goform/spotifyConnect` | Only `action=getInfo` works. Any other action returns `ERROR-INVALID-ACTION`. The reply includes `clientID`, `productID`, `supported_capabilities` and `groupStatus` (`NONE`). |
+| TCP 8081 | Serves cover art under `/images/airplay_media/`. Other paths give an empty reply. |
+| TCP 8008 and 8009 | Cast setup and Cast v2. See [PROTOCOL.md](PROTOCOL.md). |
+
+## Guidance
+
+Safe to build on:
+
+1. **Presets**: read with 60, write with 61, play with 66. 61 is Spotify-only
+   and needs an existing preset before it can create one. A network-created
+   slot needs one manual button activation before its button lights. Delete is
+   runtime only.
+2. **Read-only sensors**: 71 (crossover), 37 (headphone input), 80 (Cast
+   version) and 1 (session state) answered on every model tested. 82 is not
+   useful for names. 76 is not a read (see above). 1 is the only local signal
+   for Spotify Connect: `paired` while the unit holds a session, which UPnP
+   never shows.
+3. **Grouping**: 8 and 9 reply with their elements, but the group effect is not
+   confirmed and there is no group-state read on the local ports.
+
+Do not expose 22, 24, 28, 41 to 44, 57, 69, 76 or 83 from an integration.
+
+## The announce broadcast
+
+Besides now-playing (see [PLAYFI_CONTROL.md](PLAYFI_CONTROL.md)), the UDP
+announce carries `<autopower>` as a string (`on` when enabled).
+It is the only way found to read the ~10-minute auto standby setting; no local
+query sets it.

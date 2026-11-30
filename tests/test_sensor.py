@@ -6,7 +6,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.loewe_klang.const import DOMAIN
+from custom_components.playfair.const import DOMAIN
 
 from .conftest import CAST_UUID, HOST, UDN
 
@@ -52,9 +52,9 @@ async def test_get_firmware_parses_all_fields(hass: HomeAssistant, speaker) -> N
     """async_get_firmware reads Play-Fi, Cast and the update flag."""
     from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-    from custom_components.loewe_klang.upnp import LoeweSpeaker
+    from custom_components.playfair.upnp import PlayfairSpeaker
 
-    fw = await LoeweSpeaker(HOST, async_get_clientsession(hass)).async_get_firmware()
+    fw = await PlayfairSpeaker(HOST, async_get_clientsession(hass)).async_get_firmware()
     assert fw.playfi == "50871009"
     assert fw.cast == "1.56.310669"
     assert fw.cast_build == "310669"
@@ -65,7 +65,7 @@ async def test_get_firmware_update_true(hass: HomeAssistant, aioclient_mock) -> 
     """has_update true is surfaced as update_available True."""
     from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-    from custom_components.loewe_klang.upnp import LoeweSpeaker
+    from custom_components.playfair.upnp import PlayfairSpeaker
 
     aioclient_mock.get(
         f"http://{HOST}:8008/setup/eureka_info",
@@ -73,14 +73,14 @@ async def test_get_firmware_update_true(hass: HomeAssistant, aioclient_mock) -> 
     )
     aioclient_mock.get(f"http://{HOST}:7000/info", content=b"")
 
-    fw = await LoeweSpeaker(HOST, async_get_clientsession(hass)).async_get_firmware()
+    fw = await PlayfairSpeaker(HOST, async_get_clientsession(hass)).async_get_firmware()
     assert fw.update_available is True
     assert fw.cast == "1.56.310669"
     assert fw.playfi is None
 
 
 async def test_diagnostics_include_firmware(hass: HomeAssistant, setup) -> None:
-    from custom_components.loewe_klang.diagnostics import (
+    from custom_components.playfair.diagnostics import (
         async_get_config_entry_diagnostics,
     )
 

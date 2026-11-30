@@ -1,0 +1,173 @@
+blueprint:
+  name: Play-Fi volume buttons join and leave a Music Assistant group
+  description: >-
+    Use a Play-Fi speaker's own volume buttons to move it in and out of a
+    Music Assistant group.
+
+
+    **Join:** while the group is playing, press **volume up** on a speaker that
+    is idle and not in the group. It joins.
+
+
+    **Leave:** turn a speaker that is in the group **all the way down**
+    (volume 0). It leaves, and its volume is set back to the group's volume so
+    the next join is not silent.
+
+
+    Only presses on the speaker itself count. Volume changes made by Home
+    Assistant, a script or Music Assistant are ignored, and a speaker that
+    plays something of its own is left alone.
+
+
+    Create one automation per speaker. Pick the speaker's Playfair media
+    player (the one whose volume follows the buttons) and the same speaker's
+    Music Assistant player. For a stereo pair, add the other speaker's Music
+    Assistant player as a partner, in both automations.
+
+
+    Needs the Playfair integration, which reads the volume
+    from the speaker's own broadcast. A short press on an idle speaker sends
+    nothing to Home Assistant, so volume is the signal.
+
+
+    Note: removing the speaker that leads a Music Assistant sync group may
+    restart or stop the group's stream.
+  domain: automation
+  author: gbmd
+  source_url: https://github.com/gbmd/playfair/blob/main/blueprints/automation/playfair/volume_buttons_join_music_assistant_group.yaml
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    speakers_section:
+      name: Speaker and group
+      icon: mdi:speaker-multiple
+      input:
+        speaker:
+          name: Speaker (Playfair)
+          description: The speaker's Playfair media player. Its volume follows the speaker's buttons.
+          selector:
+            entity:
+              domain: media_player
+              integration: playfair
+        ma_player:
+          name: Same speaker in Music Assistant
+          description: The Music Assistant player of the same speaker. This is what joins and leaves the group.
+          selector:
+            entity:
+              domain: media_player
+              integration: music_assistant
+        group:
+          name: Music Assistant group
+          description: The Music Assistant sync group to join and leave.
+          selector:
+            entity:
+              domain: media_player
+              integration: music_assistant
+        partners:
+          name: Partners (optional)
+          description: Music Assistant players that always join and leave together with this speaker, such as the other half of a stereo pair.
+          default: []
+          selector:
+            entity:
+              domain: media_player
+              integration: music_assistant
+              multiple: true
+    settings_section:
+      name: Settings
+      icon: mdi:cog
+      collapsed: true
+      input:
+        enable_join:
+          name: Volume up joins
+          default: true
+          selector:
+            boolean: {}
+        enable_leave:
+          name: All the way down leaves
+          default: true
+          selector:
+            boolean: {}
+        min_restore:
+          name: Lowest volume after leaving
+          description: After leaving, the speaker is set to the group's volume, but never below this.
+          default: 5
+          selector:
+            number:
+              min: 1
+              max: 50
+              unit_of_measurement: "%"
+              mode: slider
+
+mode: single
+max_exceeded: silent
+
+variables:
+  speaker: !input speaker
+  ma_player: !input ma_player
+  group: !input group
+  partners: !input partners
+  enable_join: !input enable_join
+  enable_leave: !input enable_leave
+  min_restore: !input min_restore
+
+triggers:
+  - trigger: state
+    entity_id: !input speaker
+    attribute: volume_level
+
+conditions:
+  - alias: A real change from the speaker's own buttons
+    condition: template
+    value_template: >-
+      {{ trigger.from_state.state not in ['unavailable', 'unknown']
+         and trigger.to_state.state not in ['unavailable', 'unknown']
+         and trigger.to_state.context.user_id is none
+         and trigger.to_state.context.parent_id is none }}
+
+actions:
+  - variables:
+      members: "{{ state_attr(group, 'group_members') or [] }}"
+      old_level: "{{ trigger.from_state.attributes.volume_level | float(0) }}"
+      new_level: "{{ trigger.to_state.attributes.volume_level | float(-1) }}"
+  - choose:
+      - alias: Volume up on an idle speaker while the group plays - join
+        conditions:
+          - condition: state
+            entity_id: !input group
+            state: playing
+          - condition: template
+            value_template: >-
+              {{ enable_join
+                 and new_level > old_level
+                 and trigger.to_state.state not in ['playing', 'paused', 'buffering']
+                 and ma_player not in members }}
+        sequence:
+          - action: media_player.join
+            target:
+              entity_id: !input group
+            data:
+              group_members: "{{ ([ma_player] + partners) | reject('in', members) | list }}"
+      - alias: All the way down while in the group - leave
+        conditions:
+          - condition: template
+            value_template: >-
+              {{ enable_leave
+                 and trigger.to_state.attributes.volume_level is number
+                 and new_level <= 0
+                 and old_level > 0
+                 and ma_player in members }}
+        sequence:
+          - variables:
+              leaving: "{{ ([ma_player] + partners) | select('in', members) | list }}"
+              restore: "{{ [state_attr(group, 'volume_level') | float(0.2), min_restore / 100] | max }}"
+          - action: media_player.unjoin
+            continue_on_error: true
+            target:
+              entity_id: "{{ leaving }}"
+          - alias: Volume back to the group's, so the next join is audible
+            action: media_player.volume_set
+            continue_on_error: true
+            target:
+              entity_id: !input speaker
+            data:
+              volume_level: "{{ restore }}"

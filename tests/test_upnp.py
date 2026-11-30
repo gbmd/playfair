@@ -12,18 +12,18 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
-from custom_components.loewe_klang.upnp import (
+from custom_components.playfair.upnp import (
     IMAGE_MAX_REDIRECTS,
     MAX_IMAGE_BYTES,
     MAX_RESPONSE_BYTES,
-    LoeweError,
-    LoeweSpeaker,
+    PlayfairError,
+    PlayfairSpeaker,
     build_didl,
     parse_didl,
     parse_time,
 )
 
-from .conftest import CAST_UUID, HOST, UDN, fixture
+from .conftest import CAST_UUID, HOST, UDN, at_port, fixture
 
 
 def test_parse_time() -> None:
@@ -49,7 +49,7 @@ def test_parse_didl_roundtrip() -> None:
 
 
 async def test_status_idle(hass: HomeAssistant, speaker) -> None:
-    client = LoeweSpeaker(HOST, async_get_clientsession(hass))
+    client = PlayfairSpeaker(HOST, async_get_clientsession(hass))
     status = await client.async_get_status()
     assert status.transport_state == "STOPPED"
     assert status.play_medium == "THIRD-DLNA"
@@ -63,7 +63,7 @@ async def test_status_idle(hass: HomeAssistant, speaker) -> None:
 
 async def test_status_playing(hass: HomeAssistant, speaker) -> None:
     speaker.set_playing()
-    status = await LoeweSpeaker(HOST, async_get_clientsession(hass)).async_get_status()
+    status = await PlayfairSpeaker(HOST, async_get_clientsession(hass)).async_get_status()
     assert status.transport_state == "PLAYING"
     assert status.track.title == "Paranoid Android"
     assert status.track.artist == "Radiohead"
@@ -75,7 +75,7 @@ async def test_status_playing(hass: HomeAssistant, speaker) -> None:
 
 
 async def test_device_info(hass: HomeAssistant, speaker) -> None:
-    info = await LoeweSpeaker(
+    info = await PlayfairSpeaker(
         HOST, async_get_clientsession(hass)
     ).async_get_device_info()
     assert info.name == "Loewe klang mr3"
@@ -96,7 +96,7 @@ async def test_image_from_speaker(
     aioclient_mock.get(
         url, content=b"jpeg", headers={"Content-Type": "image/jpeg; charset=x"}
     )
-    client = LoeweSpeaker(HOST, async_get_clientsession(hass))
+    client = PlayfairSpeaker(HOST, async_get_clientsession(hass))
     assert await client.async_get_image(url) == (b"jpeg", "image/jpeg")
 
 
@@ -106,7 +106,7 @@ async def test_image_from_public_host(
     aioclient_mock.get(
         PUBLIC_IMAGE, content=b"jpeg", headers={"Content-Type": "image/jpeg"}
     )
-    client = LoeweSpeaker(HOST, async_get_clientsession(hass))
+    client = PlayfairSpeaker(HOST, async_get_clientsession(hass))
     assert await client.async_get_image(PUBLIC_IMAGE) == (b"jpeg", "image/jpeg")
 
 
@@ -127,7 +127,7 @@ async def test_image_from_public_host(
 async def test_image_refuses_internal_targets(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, url: str
 ) -> None:
-    client = LoeweSpeaker(HOST, async_get_clientsession(hass))
+    client = PlayfairSpeaker(HOST, async_get_clientsession(hass))
     assert await client.async_get_image(url) is None
     assert aioclient_mock.call_count == 0
 
@@ -139,7 +139,7 @@ async def test_image_refuses_name_resolving_inside(
         (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 80)),
         (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.1", 80)),
     ]
-    client = LoeweSpeaker(HOST, async_get_clientsession(hass))
+    client = PlayfairSpeaker(HOST, async_get_clientsession(hass))
     with patch.object(hass.loop, "getaddrinfo", AsyncMock(return_value=infos)):
         assert await client.async_get_image("http://nas.example/a.jpg") is None
     assert aioclient_mock.call_count == 0
@@ -151,7 +151,7 @@ async def test_image_refuses_redirect_to_internal(
     aioclient_mock.get(
         PUBLIC_IMAGE, status=302, headers={"Location": "http://127.0.0.1/secret"}
     )
-    client = LoeweSpeaker(HOST, async_get_clientsession(hass))
+    client = PlayfairSpeaker(HOST, async_get_clientsession(hass))
     assert await client.async_get_image(PUBLIC_IMAGE) is None
     assert aioclient_mock.call_count == 1
 
@@ -163,7 +163,7 @@ async def test_image_follows_public_redirect(
     aioclient_mock.get(
         "http://8.8.8.8/moved.jpg", content=b"jpeg", headers={"Content-Type": "image/png"}
     )
-    client = LoeweSpeaker(HOST, async_get_clientsession(hass))
+    client = PlayfairSpeaker(HOST, async_get_clientsession(hass))
     assert await client.async_get_image(PUBLIC_IMAGE) == (b"jpeg", "image/png")
 
 
@@ -171,7 +171,7 @@ async def test_image_stops_redirect_loop(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
 ) -> None:
     aioclient_mock.get(PUBLIC_IMAGE, status=302, headers={"Location": PUBLIC_IMAGE})
-    client = LoeweSpeaker(HOST, async_get_clientsession(hass))
+    client = PlayfairSpeaker(HOST, async_get_clientsession(hass))
     assert await client.async_get_image(PUBLIC_IMAGE) is None
     assert aioclient_mock.call_count == IMAGE_MAX_REDIRECTS + 1
 
@@ -182,18 +182,18 @@ async def test_image_refuses_non_image_response(
     aioclient_mock.get(
         PUBLIC_IMAGE, text="<html>", headers={"Content-Type": "text/html"}
     )
-    client = LoeweSpeaker(HOST, async_get_clientsession(hass))
+    client = PlayfairSpeaker(HOST, async_get_clientsession(hass))
     assert await client.async_get_image(PUBLIC_IMAGE) is None
 
 
 async def test_fault_raises(hass: HomeAssistant, speaker) -> None:
     speaker.responses["SetVolume"] = fixture("fault_501.xml")
-    with pytest.raises(LoeweError, match="501"):
-        await LoeweSpeaker(HOST, async_get_clientsession(hass)).async_set_volume(10)
+    with pytest.raises(PlayfairError, match="501"):
+        await PlayfairSpeaker(HOST, async_get_clientsession(hass)).async_set_volume(10)
 
 
 async def test_commands_send_expected_soap(hass: HomeAssistant, speaker) -> None:
-    client = LoeweSpeaker(HOST, async_get_clientsession(hass))
+    client = PlayfairSpeaker(HOST, async_get_clientsession(hass))
     await client.async_seek(125)
     await client.async_set_volume(150)
     await client.async_play_url("http://h/a.mp3?x=1&y=2", "Clip", "audio/mpeg")
@@ -217,8 +217,8 @@ async def test_soap_refuses_oversized_response(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
 ) -> None:
     aioclient_mock.post(SOAP_URL, content=b"x" * (MAX_RESPONSE_BYTES + 1))
-    client = LoeweSpeaker(HOST, async_get_clientsession(hass))
-    with pytest.raises(LoeweError, match="too large"):
+    client = PlayfairSpeaker(HOST, async_get_clientsession(hass))
+    with pytest.raises(PlayfairError, match="too large"):
         await client.async_play()
 
 
@@ -233,8 +233,8 @@ async def test_soap_undecodable_response_is_a_loewe_error(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, headers: dict[str, str]
 ) -> None:
     aioclient_mock.post(SOAP_URL, content=b"\xff\xfe not xml", headers=headers)
-    client = LoeweSpeaker(HOST, async_get_clientsession(hass))
-    with pytest.raises(LoeweError):
+    client = PlayfairSpeaker(HOST, async_get_clientsession(hass))
+    with pytest.raises(PlayfairError):
         await client.async_play()
 
 
@@ -243,7 +243,7 @@ async def test_info_refuses_oversized_response(
 ) -> None:
     flags = plistlib.dumps({"statusFlags": 0x800}) + b" " * MAX_RESPONSE_BYTES
     aioclient_mock.get(INFO_URL, content=flags)
-    client = LoeweSpeaker(HOST, async_get_clientsession(hass))
+    client = PlayfairSpeaker(HOST, async_get_clientsession(hass))
     assert await client.async_get_airplay_active() is False
 
 
@@ -255,7 +255,7 @@ async def test_image_refuses_oversized_body(
         content=b"x" * (MAX_IMAGE_BYTES + 1),
         headers={"Content-Type": "image/jpeg"},
     )
-    client = LoeweSpeaker(HOST, async_get_clientsession(hass))
+    client = PlayfairSpeaker(HOST, async_get_clientsession(hass))
     assert await client.async_get_image(PUBLIC_IMAGE) is None
 
 
@@ -270,7 +270,7 @@ async def test_image_refuses_oversized_content_length_without_reading(
             "Content-Length": str(MAX_IMAGE_BYTES + 1),
         },
     )
-    client = LoeweSpeaker(HOST, async_get_clientsession(hass))
+    client = PlayfairSpeaker(HOST, async_get_clientsession(hass))
     assert await client.async_get_image(PUBLIC_IMAGE) is None
 
 
@@ -290,7 +290,7 @@ async def test_bad_plist_does_not_crash(
     aioclient_mock.get(INFO_URL, content=plist)
     aioclient_mock.get(EUREKA_URL, status=404)
     aioclient_mock.get(DESCRIPTION_URL, text=fixture("description.xml"))
-    client = LoeweSpeaker(HOST, async_get_clientsession(hass))
+    client = PlayfairSpeaker(HOST, async_get_clientsession(hass))
     assert await client.async_get_airplay_active() is False
     assert (await client.async_get_firmware()).playfi is None
     assert (await client.async_get_device_info()).udn == UDN
@@ -303,7 +303,7 @@ async def test_bad_json_does_not_crash(
     aioclient_mock.get(EUREKA_URL, content=body)
     aioclient_mock.get(INFO_URL, status=404)
     aioclient_mock.get(DESCRIPTION_URL, text=fixture("description.xml"))
-    client = LoeweSpeaker(HOST, async_get_clientsession(hass))
+    client = PlayfairSpeaker(HOST, async_get_clientsession(hass))
     assert (await client.async_get_firmware()).cast is None
     assert (await client.async_get_device_info()).cast_uuid is None
 
@@ -322,10 +322,10 @@ async def test_identity_keeps_only_strings(
             {"model": 5, "firmwareRevision": ["x"], "manufacturer": 7, "deviceID": {}}
         ),
     )
-    client = LoeweSpeaker(HOST, async_get_clientsession(hass))
+    client = PlayfairSpeaker(HOST, async_get_clientsession(hass))
     info = await client.async_get_device_info()
     assert (info.cast_uuid, info.mac, info.model, info.firmware) == (None,) * 4
-    assert info.manufacturer == "Loewe"
+    assert info.manufacturer is None
     firmware = await client.async_get_firmware()
     assert (firmware.cast, firmware.playfi) == (None, None)
 
@@ -337,8 +337,8 @@ async def test_description_with_unknown_encoding_is_a_loewe_error(
         DESCRIPTION_URL,
         content=b'<?xml version="1.0" encoding="no-such-charset"?><root/>',
     )
-    client = LoeweSpeaker(HOST, async_get_clientsession(hass))
-    with pytest.raises(LoeweError, match="Invalid device description"):
+    client = PlayfairSpeaker(HOST, async_get_clientsession(hass))
+    with pytest.raises(PlayfairError, match="Invalid device description"):
         await client.async_get_device_info()
 
 
@@ -367,11 +367,11 @@ async def test_image_connects_only_to_the_vetted_address(
     url = f"http://cover.example:{port}/a.jpg"
     try:
         async with aiohttp.ClientSession() as session:
-            client = LoeweSpeaker(HOST, session)
+            client = PlayfairSpeaker(HOST, session)
             with (
                 patch.object(hass.loop, "getaddrinfo", lookups),
                 patch(
-                    "custom_components.loewe_klang.upnp._is_public_ip",
+                    "custom_components.playfair.upnp._is_public_ip",
                     return_value=True,
                 ),
             ):
@@ -391,9 +391,39 @@ async def test_image_does_not_let_the_client_follow_redirects(
     await server.start_server()
     try:
         async with aiohttp.ClientSession() as session:
-            client = LoeweSpeaker("127.0.0.1", session)
+            client = PlayfairSpeaker("127.0.0.1", session)
             url = f"http://127.0.0.1:{server.port}/a.jpg"
             assert await client.async_get_image(url) is None
     finally:
         await server.close()
     assert [path for path, _ in requests] == ["/a.jpg"]
+
+
+async def test_find_port_follows_a_moved_renderer(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """The renderer moved from 49152 to 49154: it is found and used."""
+    aioclient_mock.get(at_port(49152, "/description.xml"), status=404)
+    aioclient_mock.get(at_port(49153, "/description.xml"), status=404)
+    aioclient_mock.get(at_port(49154, "/description.xml"), text=fixture("description.xml"))
+    aioclient_mock.get(f"http://{HOST}:8008/setup/eureka_info", status=404)
+    aioclient_mock.get(f"http://{HOST}:7000/info", status=404)
+    client = PlayfairSpeaker(HOST, async_get_clientsession(hass))
+    assert await client.async_find_port(UDN) == 49154
+    assert client.port == 49154
+    assert (await client.async_get_device_info()).port == 49154
+
+
+async def test_find_port_ignores_another_speaker(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """A renderer that answers with another UDN is not taken."""
+    aioclient_mock.get(
+        at_port(49152, "/description.xml"),
+        text=fixture("description.xml").replace(UDN, "someone-else"),
+    )
+    for port in range(49153, 49162):
+        aioclient_mock.get(at_port(port, "/description.xml"), status=404)
+    client = PlayfairSpeaker(HOST, async_get_clientsession(hass))
+    assert await client.async_find_port(UDN) is None
+    assert client.port == 49152

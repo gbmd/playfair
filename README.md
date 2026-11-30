@@ -1,13 +1,42 @@
-# Loewe klang (DTS Play-Fi) for Home Assistant
+# Playfair — local control of DTS Play-Fi speakers for Home Assistant
 
-A custom Home Assistant integration for the **Loewe klang** series of DTS
-Play-Fi speakers. It shows what is currently playing and lets you control the
-speaker from Home Assistant, much like the Play-Fi app.
+Playfair is a custom Home Assistant integration for **DTS Play-Fi** speakers,
+starting with the **Loewe klang** series. It shows what is currently playing and
+lets you control the speaker from Home Assistant, much like the Play-Fi app,
+entirely on your local network.
+
+> Formerly *Loewe klang (DTS Play-Fi)*, domain `loewe_klang`. See
+> [Moving from loewe_klang](#moving-from-loewe_klang).
+
+> This is an independent community project. It is not affiliated with,
+> endorsed by or supported by Loewe, DTS, Xperi or Phorus. Product names are
+> used only to describe which devices it works with.
 
 This integration works with **any source** whereas the existing integrations (Cast, DLNA) only support their own protocol.
 
-So far it has only been tested on the **klang mr3**. Other klang models use the
-same Play-Fi platform and should work, but are unverified. Reports are welcome.
+## Supported devices
+
+Every DTS Play-Fi device speaks the same local protocol, so the integration is
+being generalised from the Loewe klang to Play-Fi devices of other brands.
+
+| Brand | Model | Status | Notes |
+| --- | --- | --- | --- |
+| Loewe | klang mr3 | ✅ Tested | Reference device; all features verified |
+| Loewe | klang (other models) | 🟡 Expected | Same platform as the mr3; reports welcome |
+| Philips | TAW6505 | 🟡 Expected | Same Play-Fi firmware as the klang; read queries verified, features not yet tested end to end. No preset buttons, so no presets |
+
+Only devices on this list are discovered automatically. Any other Play-Fi
+device can still be added by hand (**Add integration**, then enter its IP
+address), and shows a Repairs notice that its support is experimental.
+
+### Experimental: discover other Play-Fi devices
+
+Turn on **Discover other Play-Fi devices (experimental)** in the options of
+any configured speaker, and Home Assistant also offers Play-Fi devices that are
+not on the list. The option takes effect the next time such a device announces itself,
+at the latest after a restart. If you try one, please open an issue with its
+diagnostics download so it can be added. How a device gets onto the list is
+described in [docs/ADDING_A_DEVICE.md](docs/ADDING_A_DEVICE.md).
 
 ## Features
 
@@ -27,7 +56,7 @@ one is active and shows it on a single media player:
 | Next and previous | ✓² | ✓ | ✓ | ✓ | ✓⁵ |
 | Seek | ✓² | ✓ | – | ✓³ | – |
 | Stop | ✓ | ✓ | – | pauses | – |
-| Shuffle and repeat | – | ✓ | – | – | – |
+| Shuffle and repeat | – | ✓ | – | ✓⁵ | ✓⁵ |
 | Source shown as | `Chromecast: <app>` | `DLNA`, … | `AirPlay` | `Spotify Connect` | Service name, e.g. `Tidal` |
 | Data comes from | Cast media status | UPnP renderer | The speaker's Play-Fi broadcast | Home Assistant's Spotify integration, or the speaker's Play-Fi broadcast | The speaker's Play-Fi broadcast |
 
@@ -55,8 +84,12 @@ master volume, with UPnP as fallback. See [AirPlay](#airplay) and
 | --- | --- |
 | Play media, TTS and the media browser | Cast default media receiver, with DLNA push as fallback |
 | Auto discovery | SSDP. The speaker announces itself as a Phorus MediaRenderer |
+| Presets (favourites) | The presets stored on the speaker's buttons, as sources, in the media browser, as a sensor and in a dashboard card. Read and played over Play-Fi |
+| Play-Fi settings | Session state (available, paired, linked, updating), Chromecast built-in enabled, and (disabled by default) headphone/line input and crossover |
 | Firmware version sensors | Play-Fi firmware and (optional) Chromecast firmware, read from the speaker |
 | Firmware update available | Chromecast built-in update flag from the device's setup info |
+| Firmware behind | A Repairs notice for a speaker on older Play-Fi firmware than another of your speakers of the same model |
+| Speaker health | A Repairs notice when a speaker hasn't answered for 5 minutes, telling a hung speaker (still broadcasting) from one that is off. With a smart plug set in the options, a **Power-cycle** button switches it off for 10 seconds and on again |
 | Diagnostics download | Raw UPnP, Cast and Play-Fi state, for troubleshooting |
 
 Tested on a Loewe klang mr3 with Home Assistant 2026.2.3 and 2026.10.4.
@@ -67,22 +100,28 @@ Tested on a Loewe klang mr3 with Home Assistant 2026.2.3 and 2026.10.4.
 
 1. In HACS, open **Custom repositories**.
 2. Add this repository's URL with the category **Integration**.
-3. Install **Loewe klang (DTS Play-Fi)** and restart Home Assistant.
+3. Install **Playfair (DTS Play-Fi)** and restart Home Assistant.
 
 ### Manual
 
-Copy `custom_components/loewe_klang` into your Home Assistant
+Copy `custom_components/playfair` into your Home Assistant
 `config/custom_components/` folder and restart Home Assistant.
 
 ## Setup
 
 The speaker is normally discovered automatically. Confirm it under
 **Settings → Devices & services**. You can also add it manually by choosing
-**Add integration → Loewe klang** and entering the speaker's IP address.
+**Add integration → Playfair** and entering the speaker's IP address.
 
 Give the speaker a fixed IP address in your router if you can. If its address
-changes, SSDP rediscovery updates the entry automatically once the old address
-stops answering as this speaker.
+changes, SSDP rediscovery offers to move the entry once the old address stops
+answering as this speaker. If the speaker serves UPnP on another port (it
+usually uses 49152, but has been seen moving after a restart), the
+integration finds it on its own.
+
+While the UPnP renderer is down but the speaker still sends its Play-Fi
+broadcast, the media player stays available with what the broadcast reports
+(AirPlay, Spotify Connect, Play-Fi services) and shows `upnp_reachable: false`.
 
 The speaker also shows up in Home Assistant's built-in **Google Cast** and
 **DLNA Digital Media Renderer** integrations. You can ignore those discoveries,
@@ -101,7 +140,182 @@ exposes the following:
 - `spotify_entity`: the Spotify entity being mirrored during Spotify Connect playback.
 - `upnp_transport_state`, `cast_app_id` and `cast_connected`: these help with troubleshooting.
 
-It also creates firmware diagnostic entities:
+### Presets
+
+The presets stored on the speaker (the favourite buttons on top) are read from
+the speaker every 5 minutes, and fresh before every play. Only the five button
+slots (1 to 5) are shown: the MR3 also stores a record with id 0 that no button
+plays, and it is left out.
+
+Speakers without preset buttons, such as the Philips TAW6505, cannot hold
+presets at all: Play-Fi only keeps favourites on speakers that have buttons,
+and the first one always has to be saved with a button. On such a speaker the
+media player's `preset_buttons` attribute is `false`, `save_preset` and
+`set_preset` say so, `sync_presets`, **Copy to all speakers** and
+**Share favourites** leave it out, and the presets card shows a note instead
+of the save panel. Its Presets sensor stays at 0.
+
+
+- They are the media player's **sources**: picking `Preset 2: …` plays slot 2.
+- They appear under **Presets** in the media browser.
+- `sensor.loewe_klang_mr3_presets` holds the number of presets, with each
+  preset's slot, name (the playlist, album or show it plays), track, artist,
+  album, service, volume, shuffle and repeat in its `presets` attribute.
+- `play_media` plays a slot directly:
+
+```yaml
+action: media_player.play_media
+target:
+  entity_id: media_player.loewe_klang_mr3
+data:
+  media_content_type: preset
+  media_content_id: "2"   # the slot (button) number
+```
+
+#### When something starts on the speaker
+
+`event.<speaker>_session_started` fires within a few seconds of the speaker
+starting to play on its own, read from its own broadcast:
+
+| Event type | When | Extra attributes |
+| --- | --- | --- |
+| `preset` | A stored preset started: a favourite button pressed, or a preset played from Home Assistant | `slot`, `preset` (its name), `media_content_id` (what it plays, e.g. `spotify:album:…`), `started_by` (`speaker` or `home_assistant`) |
+| `spotify_connect` | Spotify Connect started on the speaker (not from a preset) | |
+| `airplay` | An AirPlay sender started playing | |
+| `other` | Another Play-Fi service started | |
+| `resumed` | The same track plays again after a pause, e.g. play pressed in the Spotify app | |
+
+Every event also has `source`, `title` and `artist`. `media_content_id` can be
+played on another player directly, for example a Music Assistant group with
+`music_assistant.play_media`, instead of handing the speaker's session over. A preset is recognised by
+the track it was saved on, so a preset whose playlist starts somewhere else
+shows up as `spotify_connect`. Hand a pressed favourite to a group, for
+example:
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: event.kitchen_session_started
+    attribute: event_type
+    to: preset
+actions:
+  - action: media_player.join
+    target:
+      entity_id: media_player.my_group
+    data:
+      group_members: [media_player.kitchen]
+```
+
+A preset plays on the addressed speaker only; speakers saved with it are not
+joined. If the speaker hasn't started a few seconds after the play command, a
+play command follows (the speaker acknowledges preset play even when it
+starts nothing).
+
+#### Saving a favourite from Home Assistant
+
+A speaker saves a favourite from its button only while it is the Spotify
+Connect target itself. In a Music Assistant group it plays the group's stream,
+so holding a button there saves nothing, and the speaker reports no button
+hold to Home Assistant. `save_preset` writes one instead, also while grouped:
+
+```yaml
+# What Spotify plays now (on any device, including the group's Spotify Connect
+# device): the playlist or album it plays from, or the track if there is none.
+action: playfair.save_preset
+target:
+  entity_id: media_player.loewe_klang_mr3
+data:
+  slot: 3
+
+# A link from Spotify's Share menu, or a spotify: URI, with the name to show.
+action: playfair.save_preset
+target:
+  entity_id: media_player.loewe_klang_mr3
+data:
+  slot: 4
+  media: https://open.spotify.com/playlist/37i9dQZF1DX4WYpdgoIcn6
+  name: Chill Hits
+```
+
+What is playing comes from Home Assistant's Spotify integration (the
+`spotify_entity` option, or any Spotify account). The button keeps its volume,
+shuffle and repeat, and linked speakers are cleared. The speaker must already
+hold one favourite saved from its button, and a new slot lights its button
+only after it is pressed there once. With **Share favourites** on, the saved
+favourite is copied to the other sharing speakers like any other change. The
+presets card does the same from its bookmark button.
+
+#### Changing and syncing presets
+
+Two actions write to the speaker's preset store. Both only work for Spotify
+presets, and only on a speaker that already has one preset saved from its
+button (speakers without buttons are skipped by `sync_presets`):
+
+```yaml
+# Unlink the speakers that were grouped when the preset was saved, and set
+# shuffle. linked_speakers: [] unlinks; a list of speakers replaces the links.
+action: playfair.set_preset
+target:
+  entity_id: media_player.loewe_klang_mr3
+data:
+  slot: 2
+  linked_speakers: []
+  shuffle: true
+
+# Copy this speaker's presets to other speakers, slot for slot, unlinked.
+action: playfair.sync_presets
+target:
+  entity_id: media_player.loewe_klang_mr3
+data:
+  targets:
+    - media_player.kitchen
+    - media_player.bathroom
+```
+
+To keep all speakers in sync automatically, turn on **Share favourites** in
+the options of each speaker that should take part. A favourite saved or changed
+on any of them (with its button, in the Play-Fi app or by `set_preset`) is then
+copied to all the others within a few minutes. Start everyone from the same set
+once with `sync_presets` or the presets card's **Copy to all speakers** button
+(it asks for a second tap, since it overwrites their slots). Nothing is copied
+when Home Assistant starts or after a speaker was unreachable (a restart can
+bring back old presets), only changes seen afterwards. The first favourite on a
+speaker with none is not shared either; a speaker that was
+offline when something changed is caught up by the next sync.
+
+A slot that is new on a speaker plays, but its button only lights after you
+press it there once. The speaker can restore earlier presets after a reboot
+or a cloud sync, so check the Presets sensor after one. Pressing a preset button pulls Spotify onto the speaker, and the
+media player's `source` switches to `Spotify Connect` within a few seconds
+from the speaker's own broadcast, with no need to poll Spotify. That makes a
+direct trigger for "a favourite button was pressed":
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: media_player.loewe_klang_mr3
+    attribute: source
+    to: Spotify Connect
+```
+
+### Other entities
+
+The integration also creates these entities:
+
+- `sensor.loewe_klang_mr3_play_fi_session`: `available`, `paired` (holds a
+  session), `linked` (member of a multiroom group) or `updating`.
+- `binary_sensor.loewe_klang_mr3_chromecast_built_in_enabled`.
+- `text.loewe_klang_mr3_speaker_name`: the name the speaker shows in AirPlay,
+  Spotify Connect and UPnP. Changing it renames the speaker itself, as the
+  Play-Fi app does; the Home Assistant device keeps its own name. Spotify
+  Connect detection follows the new name.
+- Disabled by default: headphone/line input, crossover, and auto power (the
+  speaker's auto standby setting, from its broadcast).
+
+Home theater mode is not shown: the only query that reports it (76) changes it
+as well, so the integration never sends it.
+
+And firmware diagnostic entities:
 
 - `sensor.loewe_klang_mr3_play_fi_firmware`: the installed Play-Fi firmware revision.
 - `sensor.loewe_klang_mr3_chromecast_firmware`: the Chromecast build (disabled by default).
@@ -122,25 +336,71 @@ data:
   media_content_id: https://example.com/stream.mp3
 ```
 
+### Recovering a hung speaker
+
+Now and then a speaker stays on Wi-Fi but stops answering, or gets stuck in a
+Spotify Connect session, and only a power cycle brings it back. If it is on a
+smart plug, pick that plug under **Configure** (Power switch). The speaker then
+gets a **Power-cycle** button, and this automation recovers it on its own:
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: media_player.kitchen
+    to: unavailable
+    for: "00:10:00"
+actions:
+  - action: button.press
+    target:
+      entity_id: button.kitchen_power_cycle
+```
+
 ## Dashboard cards
 
-The integration includes three cards. They load automatically, with no resource
+The integration includes four cards. They load automatically, with no resource
 to add, and appear in the card picker.
 
 | Card | Shows |
 | --- | --- |
-| `custom:loewe-klang-player-card` | Cover art, transport controls, progress and volume |
-| `custom:loewe-klang-mini-card` | Compact now playing with play/pause, next and volume |
-| `custom:loewe-klang-status-card` | Source, Cast and AirPlay connections, and firmware |
+| `custom:playfair-player-card` | Cover art, transport controls, progress and volume |
+| `custom:playfair-mini-card` | Compact now playing with play/pause, next and volume |
+| `custom:playfair-status-card` | Source, Cast and AirPlay connections, Play-Fi session, presets and firmware |
+| `custom:playfair-presets-card` | The presets stored on the speaker; tap one to play it |
 
 ```yaml
-type: custom:loewe-klang-player-card
+type: custom:playfair-player-card
 entity: media_player.loewe_klang_mr3
 ```
 
-All three accept an optional `name`. The player and mini cards accept
+All four accept an optional `name`. The presets card accepts
+`show_details: false` to show only the preset names, and `show_sync: false`
+to hide its **Copy to all speakers** button, and `show_save: false` to hide
+its **Save to a button** panel (what Spotify plays now, or a pasted Spotify
+link, saved to button 1 to 5). The player and mini cards accept
 `show_volume: false`, and the player card accepts `show_progress: false`.
 Controls only appear when the current source supports them.
+
+## Blueprints
+
+### Volume buttons join and leave a Music Assistant group
+
+[![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fgbmd%2Fplayfair%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fplayfair%2Fvolume_buttons_join_music_assistant_group.yaml)
+
+Walk up to a speaker and press **volume up**: while a Music Assistant group is
+playing, an idle speaker joins it. Turn a speaker in the group **all the way
+down** and it leaves; its volume goes back to the group's, so the next join is
+audible. Only presses on the speaker itself count; changes made by Home
+Assistant, scripts or Music Assistant are ignored.
+
+Create one automation per speaker: pick the speaker's Playfair media player,
+the same speaker's Music Assistant player and the group. For a stereo pair, add
+the other half as a partner in both automations.
+
+Why volume: a short press on an idle speaker sends nothing to Home Assistant
+(no broadcast, UPnP or Cast change), while every volume step is broadcast
+within about a second. Needs 0.9.17 or later.
+
+File: [`blueprints/automation/playfair/volume_buttons_join_music_assistant_group.yaml`](blueprints/automation/playfair/volume_buttons_join_music_assistant_group.yaml)
 
 ## AirPlay
 
@@ -189,7 +449,7 @@ seeking. The same network requirements as AirPlay apply.
 priority and adds progress, duration and seeking. Commands then go through
 Spotify. Any Spotify account in Home Assistant that is playing on this speaker
 is picked up automatically. To limit it to one account, open **Settings →
-Devices & services → Loewe klang → Configure** and pick that account's Spotify
+Devices & services → Playfair → Configure** and pick that account's Spotify
 entity. Updates arrive at the Spotify integration's polling rate, so a track
 change can take up to about 30 seconds to show.
 
@@ -203,11 +463,17 @@ Cast and UPnP sessions on the speaker take priority over both.
   subscriptions.
   If one shows nothing, download the diagnostics while it plays (the `playfi`
   block shows what the speaker reports) and open an issue.
-- **Grouping and zones** and **presets** are not supported yet. The speaker
-  has local Play-Fi commands for them, listed in
-  [docs/PLAYFI_COMMANDS.md](docs/PLAYFI_COMMANDS.md), but none has been tested.
-- **Input switching** and **EQ** are not supported. No local command for them
-  has been found.
+- **The first preset** on a speaker has to be saved from its button; the
+  speaker refuses writes to an empty store. A speaker without preset buttons
+  can therefore never hold presets. Presets can only hold Spotify.
+- **Linked speakers on a preset are information only.** Playing a preset
+  does not group the speakers saved with it; group playback is left to
+  something like Music Assistant.
+- **Grouping and zones**, **input switching** and **EQ** have no usable
+  local API (group commands are acknowledged but have no confirmed effect),
+  so they are not supported.
+- **Shuffle and repeat** for Spotify Connect and other Play-Fi services only
+  appear when the speaker advertises those controls for the session.
 - **UPnP volume** on this firmware is a per-session DLNA value that the speaker
   may ignore. Volume and mute therefore go through Cast whenever it is
   connected.
@@ -225,16 +491,48 @@ speaker offers:
   and has no option to do so, so someone able to intercept LAN traffic could
   impersonate the Cast receiver.
 
+## Moving from loewe_klang
+
+Playfair is the same integration under a new domain (`playfair` instead of
+`loewe_klang`), so that it can cover Play-Fi devices beyond Loewe. Home
+Assistant cannot move a speaker from one domain to another, so switching is a
+one-time manual step:
+
+1. Note your options (Spotify entity, power switch, Share favourites).
+2. Remove the speaker under **Settings → Devices & services → Loewe klang**.
+3. Remove the old integration in HACS (or delete
+   `custom_components/loewe_klang`), install Playfair and restart.
+4. Add the speaker again (it is discovered) and set the options again.
+
+Entity IDs follow the speaker's name, so `media_player.loewe_klang_mr3` and the
+other entities keep their IDs. What changes:
+
+| Before | After |
+| --- | --- |
+| `loewe_klang.save_preset`, `set_preset`, `sync_presets`, `playfi_debug` | `playfair.save_preset`, … |
+| `custom:loewe-klang-player-card` (and `mini`, `status`, `presets`) | `custom:playfair-player-card`, … |
+| `loewe_klang://preset/2` media IDs | `playfair://preset/2` |
+| Blueprint in `blueprints/automation/loewe_klang/` | `blueprints/automation/playfair/`; import it again |
+
 ## Development
 
 ```bash
-uv venv -p 3.14 .venv
-VIRTUAL_ENV=.venv uv pip install homeassistant pytest-homeassistant-custom-component pychromecast
+uv venv -p 3.13 .venv
+VIRTUAL_ENV=.venv uv pip install -r requirements_test.txt
+.venv/bin/ruff check custom_components tests
 .venv/bin/python -m pytest
 ```
 
+CI runs hassfest, the HACS validation and these tests on every push and pull
+request.
+
 The tests use responses recorded from a real klang mr3, stored under
 `tests/fixtures`, and Play-Fi frames captured off the wire (`tests/test_playfi.py`).
-See [docs/PROTOCOL.md](docs/PROTOCOL.md) for what was learned about the speaker's
-network interfaces and [docs/PLAYFI_CONTROL.md](docs/PLAYFI_CONTROL.md) for the
-Play-Fi protocol.
+See [docs/PROTOCOL.md](docs/PROTOCOL.md) for the speaker's network interfaces,
+[docs/PLAYFI_CONTROL.md](docs/PLAYFI_CONTROL.md) for the Play-Fi protocol and
+[docs/PLAYFI_QUERIES.md](docs/PLAYFI_QUERIES.md) for the control queries.
+
+## Contributors
+
+- [lassi](https://github.com/lassihi)
+- [gbmd](https://github.com/gbmd)

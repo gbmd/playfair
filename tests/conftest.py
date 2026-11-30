@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import aiohttp
 import pytest
 from pytest_homeassistant_custom_component.test_util.aiohttp import (
     AiohttpClientMocker,
@@ -18,8 +19,9 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import (
 # Import our package before the HA test harness puts its own testing_config
 # custom_components directory first on sys.path.
 import custom_components  # noqa: F401
-from custom_components.loewe_klang.cast import CastSnapshot
-from custom_components.loewe_klang.playfi import PlayFiState
+from custom_components.playfair.cast import CastSnapshot
+from custom_components.playfair.playfi import PlayFiInfo, PlayFiState, Preset
+from custom_components.playfair.upnp import UPNP_PORT_RANGE
 
 pytest_plugins = ["pytest_homeassistant_custom_component"]
 
@@ -28,6 +30,11 @@ HOST = "192.0.2.10"
 UDN = "3d62cbc4-32f8-4fbc-8618-0a1b2c3d4e5f"
 CAST_UUID = "00000000-0000-4000-8000-000000000001"
 ENTITY_ID = "media_player.loewe_klang_mr3"
+
+
+def at_port(port: int, path: str, host: str = HOST) -> re.Pattern[str]:
+    """A URL the aiohttp mocker matches including its port."""
+    return re.compile(rf"^http://{re.escape(host)}:{port}{re.escape(path)}$")
 
 
 def fixture(name: str) -> str:
@@ -44,14 +51,14 @@ def auto_enable_custom_integrations(enable_custom_integrations):
 def skip_frontend_dependencies(hass):
     """Skip frontend setup and card registration, which need hass_frontend."""
     hass.config.components.add("frontend")
-    with patch("custom_components.loewe_klang.async_register_cards"):
+    with patch("custom_components.playfair.async_register_cards"):
         yield
 
 
 class FakeSpeaker:
     """Serves recorded responses from a real klang mr3 and records SOAP calls."""
 
-    def __init__(self, mock: AiohttpClientMocker) -> None:
+    def __init__(self, mock: AiohttpClientMocker, port: int = 49152) -> None:
         self.calls: list[tuple[str, str]] = []
         self.responses: dict[str, str] = {
             name: fixture(f"{name}.xml")
@@ -65,8 +72,13 @@ class FakeSpeaker:
                 "GetMute",
             )
         }
-        base = f"http://{HOST}:49152"
-        mock.get(f"{base}/description.xml", text=fixture("description.xml"))
+        self.down = False
+        # The mocker ignores ports unless the URL is a pattern.
+        mock.get(at_port(port, "/description.xml"), text=fixture("description.xml"))
+        # Nothing on the other ports a moved renderer is looked for on.
+        for other in UPNP_PORT_RANGE:
+            if other != port:
+                mock.get(at_port(other, "/description.xml"), status=404)
         mock.get(
             f"http://{HOST}:8008/setup/eureka_info",
             json={
@@ -79,13 +91,18 @@ class FakeSpeaker:
             },
         )
         self.airplay_flags = 0x404
+        # What the AirPlay /info plist reports as brand and model.
+        self.airplay_manufacturer = "LOEWE"
+        self.airplay_model = "MR3_GC"
         mock.get(f"http://{HOST}:7000/info", side_effect=self._airplay_info)
         for path in ("AVTransport1", "RenderingControl1"):
-            mock.post(f"{base}/upnp/control/{path}", side_effect=self._handle)
+            mock.post(at_port(port, f"/upnp/control/{path}"), side_effect=self._handle)
 
     async def _handle(
         self, method: str, url: Any, data: Any
     ) -> AiohttpClientMockResponse:
+        if self.down:
+            raise aiohttp.ClientConnectionError("Connection refused")
         body = data.decode() if isinstance(data, bytes) else str(data)
         action = re.search(r"<u:(\w+) ", body).group(1)
         self.calls.append((action, body))
@@ -103,9 +120,9 @@ class FakeSpeaker:
     ) -> AiohttpClientMockResponse:
         body = plistlib.dumps(
             {
-                "model": "MR3_GC",
+                "model": self.airplay_model,
                 "firmwareRevision": "50871009",
-                "manufacturer": "LOEWE",
+                "manufacturer": self.airplay_manufacturer,
                 "statusFlags": self.airplay_flags,
             },
             fmt=plistlib.FMT_BINARY,
@@ -162,7 +179,7 @@ class FakeCast:
 
 @pytest.fixture
 def cast():
-    with patch("custom_components.loewe_klang.CastBridge", FakeCast):
+    with patch("custom_components.playfair.CastBridge", FakeCast):
         yield FakeCast
 
 
@@ -192,6 +209,86 @@ def playfi_listener():
         return FakePlayFiListener(host, on_state)
 
     with patch(
-        "custom_components.loewe_klang.async_create_listener", side_effect=_create
+        "custom_components.playfair.async_create_listener", side_effect=_create
     ):
         yield FakePlayFiListener
+
+
+class FakePlayFiControl:
+    """Stand-in for the Play-Fi control-port reads and preset playback."""
+
+    def __init__(self) -> None:
+        self.info = PlayFiInfo(
+            session_state="available",
+            headfi_input="AUX",
+            cast_enabled=True,
+            cast_reporting_enabled=True,
+            cast_version=156,
+            crossover=0,
+        )
+        self.presets: list[Preset] = []
+        self.info_error: Exception | None = None
+        self.presets_error: Exception | None = None
+        self.played: list[int] = []
+        self.saved: list[tuple[str, list[tuple[str, str]]]] = []
+        self.save_error: Exception | None = None
+        self.session_state = "paired"
+        self.info_reads = 0
+        self.preset_reads = 0
+
+    async def get_info(self, host: str) -> PlayFiInfo:
+        self.info_reads += 1
+        if self.info_error:
+            raise self.info_error
+        return self.info
+
+    async def get_presets(self, host: str) -> list[Preset]:
+        self.preset_reads += 1
+        if self.presets_error:
+            raise self.presets_error
+        return list(self.presets)
+
+    async def play_preset(self, host: str, position: int) -> None:
+        self.played.append(position)
+
+    async def save_preset(self, host: str, fields: list[tuple[str, str]]) -> None:
+        if self.save_error:
+            raise self.save_error
+        self.saved.append((host, fields))
+
+    async def get_session_state(self, host: str) -> str:
+        return self.session_state
+
+
+@pytest.fixture(autouse=True)
+def playfi_control():
+    """Patch the Play-Fi control reads so setup never opens a TCP connection."""
+    fake = FakePlayFiControl()
+    with (
+        patch(
+            "custom_components.playfair.coordinator.async_get_info",
+            side_effect=fake.get_info,
+        ),
+        patch(
+            "custom_components.playfair.coordinator.async_get_presets",
+            side_effect=fake.get_presets,
+        ),
+        patch(
+            "custom_components.playfair.media_player.async_play_preset",
+            side_effect=fake.play_preset,
+        ),
+        patch(
+            "custom_components.playfair.media_player.async_save_preset",
+            side_effect=fake.save_preset,
+        ),
+        patch(
+            "custom_components.playfair.preset_sync.async_save_preset",
+            side_effect=fake.save_preset,
+        ),
+        patch(
+            "custom_components.playfair.media_player.async_get_session_state",
+            side_effect=fake.get_session_state,
+        ),
+        patch("custom_components.playfair.media_player.PRESET_START_CHECK", 0),
+    ):
+        yield fake

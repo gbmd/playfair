@@ -1,6 +1,8 @@
 """Media player tests."""
 
+import time
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -34,9 +36,9 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_time_changed,
 )
 
-from custom_components.loewe_klang import playfi
-from custom_components.loewe_klang.const import DOMAIN
-from custom_components.loewe_klang.playfi import PlayFiState
+from custom_components.playfair import playfi
+from custom_components.playfair.const import DOMAIN
+from custom_components.playfair.playfi import PlayFiState
 
 from .conftest import CAST_UUID, ENTITY_ID, HOST, UDN, FakePlayFiListener
 
@@ -234,6 +236,22 @@ async def test_unavailable_and_unload(
     assert await hass.config_entries.async_unload(setup.entry_id)
 
 
+async def test_unavailable_right_after_host_boot(
+    hass: HomeAssistant, setup, speaker
+) -> None:
+    """A speaker that never broadcast is not 'recently seen' on a fresh host.
+
+    The monotonic clock counts from boot; within its first 30 s a start value
+    of 0.0 looked like a broadcast seen moments ago.
+    """
+    speaker.responses["GetTransportInfo"] = "not xml"
+    # Only the coordinator's clock: the event loop keeps its own.
+    fresh_host = SimpleNamespace(monotonic=lambda: 5.0, time=time.time)
+    with patch("custom_components.playfair.coordinator.time", fresh_host):
+        await _poll(hass)
+    assert hass.states.get(ENTITY_ID).state == STATE_UNAVAILABLE
+
+
 SPOTIFY = "media_player.spotify_test"
 
 
@@ -293,7 +311,7 @@ async def test_spotify_other_device_ignored(hass: HomeAssistant, spotify_setup) 
 async def test_spotify_commands_forwarded(hass: HomeAssistant, spotify_setup) -> None:
     """Transport commands go to the Spotify entity while Spotify is active."""
     with patch(
-        "custom_components.loewe_klang.media_player.LoeweMediaPlayer._spotify_call",
+        "custom_components.playfair.media_player.PlayfairMediaPlayer._spotify_call",
         AsyncMock(),
     ) as forward:
         await _call(hass, "media_pause")
@@ -405,7 +423,7 @@ async def test_airplay_now_playing_via_playfi(
     assert features & MediaPlayerEntityFeature.PREVIOUS_TRACK
 
     with patch(
-        "custom_components.loewe_klang.media_player.async_send_transport",
+        "custom_components.playfair.media_player.async_send_transport",
         new=AsyncMock(),
     ) as send:
         await _call(hass, "media_pause")
@@ -535,7 +553,7 @@ async def test_airplay_art_without_announced_url(
         first, content=b"jpeg", headers={"Content-Type": "image/jpeg"}
     )
     with patch(
-        "custom_components.loewe_klang.media_player.asyncio.sleep", AsyncMock()
+        "custom_components.playfair.media_player.asyncio.sleep", AsyncMock()
     ) as sleep:
         assert await entity.async_get_media_image() == (b"jpeg", "image/jpeg")
     sleep.assert_awaited_once()
@@ -571,7 +589,7 @@ async def test_spotify_connect_via_playfi(hass: HomeAssistant, setup) -> None:
     assert not features & MediaPlayerEntityFeature.SEEK
 
     with patch(
-        "custom_components.loewe_klang.media_player.async_send_transport",
+        "custom_components.playfair.media_player.async_send_transport",
         new=AsyncMock(),
     ) as send:
         await _call(hass, "media_pause")
@@ -604,7 +622,7 @@ async def test_playfi_frame_without_metadata_is_ignored_briefly(
     """A stray status frame without metadata does not blank the card."""
     clock = [1000.0]
     with patch(
-        "custom_components.loewe_klang.coordinator.time.monotonic",
+        "custom_components.playfair.coordinator.time.monotonic",
         side_effect=lambda: clock[0],
     ):
         FakePlayFiListener.instance.push(_playfi_spotify())
@@ -676,3 +694,87 @@ async def test_lingering_playfi_source_ignored(hass: HomeAssistant, setup) -> No
     )
     await hass.async_block_till_done()
     assert hass.states.get(ENTITY_ID).state == STATE_IDLE
+
+
+async def test_airplay_stays_visible_while_upnp_is_down(
+    hass: HomeAssistant, speaker, setup
+) -> None:
+    """Renderer refuses connections, speaker still broadcasts: stay available."""
+    speaker.airplay_flags = 0xC04
+    FakePlayFiListener.instance.push(
+        PlayFiState(
+            name="Loewe klang mr3",
+            ip_address=HOST,
+            source="airplay_media",
+            pstate=playfi.PSTATE_PLAYING,
+            artist="Test Artist",
+            track="Test Track",
+            metadata_reported=True,
+        )
+    )
+    speaker.down = True
+    await _poll(hass)
+    state = hass.states.get(ENTITY_ID)
+    assert state.state == STATE_PLAYING
+    assert state.attributes[ATTR_MEDIA_TITLE] == "Test Track"
+    assert state.attributes["upnp_reachable"] is False
+
+    speaker.down = False
+    await _poll(hass)
+    assert hass.states.get(ENTITY_ID).attributes["upnp_reachable"] is True
+
+
+async def test_unavailable_when_upnp_and_broadcast_are_gone(
+    hass: HomeAssistant, speaker, setup
+) -> None:
+    speaker.down = True
+    await _poll(hass)
+    assert hass.states.get(ENTITY_ID).state == STATE_UNAVAILABLE
+
+
+async def test_playfi_debug_returns_the_reply(hass: HomeAssistant, setup) -> None:
+    with patch(
+        "custom_components.playfair.media_player.async_debug_command",
+        return_value=["<api><status>linked</status></api>"],
+    ):
+        result = await hass.services.async_call(
+            DOMAIN,
+            "playfi_debug",
+            {"entity_id": ENTITY_ID, "document": "<api><query>1</query></api>"},
+            blocking=True,
+            return_response=True,
+        )
+    assert result[ENTITY_ID]["replies"] == ["<api><status>linked</status></api>"]
+
+
+async def test_volume_follows_the_broadcast_over_a_stale_cast(
+    hass: HomeAssistant, setup, cast
+) -> None:
+    """Seen on hardware: an MR5's Cast receiver kept reporting volume 0 while
+    its buttons moved the level; the Play-Fi broadcast had the real value."""
+    cast.instance.push(volume=0.0, muted=False)
+    FakePlayFiListener.instance.push(
+        PlayFiState(ip_address=HOST, pstate=2, volume=13, volume_internal=13)
+    )
+    await hass.async_block_till_done()
+    state = hass.states.get(ENTITY_ID)
+    assert state.attributes[ATTR_MEDIA_VOLUME_LEVEL] == 0.13
+    assert state.attributes[ATTR_MEDIA_VOLUME_MUTED] is False
+
+    # Muted: <volume> reads 255, <vi> keeps the level.
+    FakePlayFiListener.instance.push(
+        PlayFiState(ip_address=HOST, pstate=2, volume=255, volume_internal=20)
+    )
+    await hass.async_block_till_done()
+    state = hass.states.get(ENTITY_ID)
+    assert state.attributes[ATTR_MEDIA_VOLUME_LEVEL] == 0.2
+    assert state.attributes[ATTR_MEDIA_VOLUME_MUTED] is True
+
+
+async def test_volume_falls_back_to_cast_without_a_broadcast(
+    hass: HomeAssistant, setup, cast
+) -> None:
+    FakePlayFiListener.instance.push(PlayFiState(ip_address=HOST, pstate=2))
+    cast.instance.push(volume=0.4, muted=False)
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY_ID).attributes[ATTR_MEDIA_VOLUME_LEVEL] == 0.4

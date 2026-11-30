@@ -5,11 +5,11 @@ from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.loewe_klang.const import CONF_SPOTIFY_ENTITY, DOMAIN
-from custom_components.loewe_klang.diagnostics import (
+from custom_components.playfair.const import CONF_SPOTIFY_ENTITY, DOMAIN
+from custom_components.playfair.diagnostics import (
     async_get_config_entry_diagnostics,
 )
-from custom_components.loewe_klang.playfi import PlayFiState
+from custom_components.playfair.playfi import PlayFiState, Preset
 
 from .conftest import CAST_UUID, ENTITY_ID, HOST, UDN, FakePlayFiListener
 
@@ -17,7 +17,26 @@ SIGNATURE = "secret-signature"
 SIGNED_URL = f"http://192.0.2.5:8123/media/a.mp3?authSig={SIGNATURE}"
 
 
-async def test_diagnostics_redacted(hass: HomeAssistant, speaker, cast) -> None:
+async def test_diagnostics_redacted(
+    hass: HomeAssistant, speaker, cast, playfi_control
+) -> None:
+    playfi_control.presets = [
+        Preset(
+            slot=1,
+            position=1,
+            title="Preset Title",
+            artist="Preset Artist",
+            service="spotify_media",
+            playlist_token="spotify:track:SECRETTOKEN",
+            linked_device_ids=("62b600000011",),
+            fields=(
+                ("id", "1"),
+                ("playlisttoken", "spotify:track:SECRETTOKEN"),
+                ("trackname", "Preset Title"),
+                ("linkeddeviceids", "62b600000011"),
+            ),
+        )
+    ]
     speaker.set_playing()
     speaker.responses["GetPositionInfo"] = (
         "<s:Envelope xmlns:s='http://schemas.xmlsoap.org/soap/envelope/'><s:Body>"
@@ -75,8 +94,11 @@ async def test_diagnostics_redacted(hass: HomeAssistant, speaker, cast) -> None:
         "Album",
         "Station",
         "media_player.my_spotify",
+        "Preset Title",
+        "SECRETTOKEN",
+        "62b600000011",
     ):
-        assert value not in text
+        assert value not in text, value
     for key in ("host", "udn", "cast_uuid", "mac", "name"):
         assert diag["device"][key] == REDACTED
     assert diag["upnp"]["track"] == REDACTED
@@ -101,3 +123,6 @@ async def test_diagnostics_redacted(hass: HomeAssistant, speaker, cast) -> None:
     assert diag["playfi"]["firmware"] == "508.7.1.009"
     assert diag["upnp"]["transport_state"] == "PLAYING"
     assert diag["device"]["firmware"] == "50871009"
+    assert diag["presets"][0]["slot"] == 1
+    assert diag["presets"][0]["service"] == "spotify_media"
+    assert diag["presets"][0]["fields"] == REDACTED
