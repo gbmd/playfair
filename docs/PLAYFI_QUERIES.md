@@ -5,8 +5,10 @@ Framing and cipher are in [PLAYFI_CONTROL.md](PLAYFI_CONTROL.md); this file
 describes what each ID does and what it returns.
 
 The integration uses 23 (rename), 31 (transport, including shuffle and repeat), 56
-(volume), 60, 61 and 66 (read, write and play presets) and the reads 1, 37, 71
-and 80. Everything else is documented for completeness. The integration
+(volume), 60, 61 and 66 (read, write and play presets), 8 and 12 (save and
+delete speaker groups), 18 and 19 (save and remove Spotify groups), 32 and 33
+(live multiroom link and unlink) and the
+reads 1, 37, 71 and 80. Everything else is documented for completeness. The integration
 refuses to build any other query (`playfi.SAFE_QUERIES`). The one exception is
 the `playfi_debug` action, which sends a hand-written status, group or link
 query (1, 8, 9, 10, 32 or 33) and can change stored groups.
@@ -50,6 +52,12 @@ Treat every **Ack** row as a possible write.
 | ID | Reply element | Risk | Notes |
 | --- | --- | --- | --- |
 | 1 | `status` | Read | Session state. See [Session plumbing](#session-plumbing). |
+| 8 | `group_add_device` | Write | Save a speaker group. See [Grouping and multichannel](#grouping-and-multichannel). |
+| 12 | — | Write | Delete a saved speaker group. Acknowledged without a reply. |
+| 18 | `service_group_add` | Write | Save a Spotify group. |
+| 19 | `service_group_remove` | Write | Remove a Spotify group. |
+| 32 | `remotelink` | Write | Link a member to the playing leader. See [Live multiroom link](#live-multiroom-link). |
+| 33 | `remoteunlink` | Write | Unlink a member from its leader. |
 | 23 | `change_name` | Write | Rename the speaker. See [Identity and network](#identity-and-network). |
 | 31 | `transport` | Write | Transport control. `<transport>` takes `0` shuffle-on, `1` shuffle-off, `2` repeat-on, `3` repeat-off, `4` previous, `5` next, `6` play, `7` pause. |
 | 37 | `headfi` | Read | Headphone/line input. See [Audio settings](#audio-settings). |
@@ -88,34 +96,75 @@ The UPnP `ListPresets` and `SelectPreset` actions are reported to return 501 (se
 | 9 | `group_remove_device` | Write |
 | 10 | `group_edit_device` | Ack |
 | 11 | — | Ack, no reply |
-| 12 | — | Ack, no reply |
+| 12 | — | Write, no reply. Deletes a saved speaker group (verified) |
 | 13 | `add_multichannel` | Write |
 | 14 | `remove_multichannel` | Write |
 | 15 | `rename_multichannel` | Write |
 | 40 | `swap_multichannel` | Ack |
-| 18 to 21 | `service_group_add`, `service_group_remove`, `service_group_edit`, `service_group_rename` | Write |
+| 18, 19 | `service_group_add`, `service_group_remove` | Write (verified) |
+| 20, 21 | `service_group_edit`, `service_group_rename` | Write |
 
-The group document is:
+There are two kinds of saved group, and they behave differently:
+
+- A **speaker group** (8 to 12) is only a saved selection for the Play-Fi app.
+  Saving one links nothing, and the members do not follow playback.
+- A **Spotify group** (18 to 21) appears in Spotify as one Connect device.
+  Casting to it from the Spotify app plays on every member, with the leader
+  linking the others.
+
+Each speaker keeps its own copy of a group, so a document goes to every member,
+each time with that member's own Play-Fi id in `<deviceid>`. The speaker group
+document, as the integration sends it (verified with 8 and 12 on Loewe and
+Philips units), is:
 
 ```xml
 <api><query>8</query><deviceid>DEVICE</deviceid><group><name>NAME</name>
-<oldname></oldname><channel>0</channel><leader>LEADER</leader></group></api>
+<oldname>NAME</oldname><channel></channel><leader>LEADER</leader></group></api>
 ```
 
-8 and 9 edit a stored device-group definition. They reply with their element,
-but a successful reply does not create the live audio link: the document only
-updates the stored group, and the speaker acknowledges it before any join is
-made. The same applies to the service-group forms 18 to 21; 18 and 20 carry a
-`servicetype` (for example `servicetype-spotify-connect`) and one
-`<deviceid-NNN>` child per member.
+`<leader>` holds the leader's Play-Fi id on the leader and `0` on the members.
+8 replies with its element; 12 takes the same document and acknowledges it
+silently, without a reply. The Play-Fi app deletes a speaker group only on its
+leader, so copies can stay behind on the members.
+
+The Spotify group document (18 to save, 19 to remove) is:
+
+```xml
+<api><query>18</query><deviceid>DEVICE</deviceid><servicegroup><name>NAME</name>
+<oldname></oldname><servicetype>servicetype-spotify-connect</servicetype>
+<leaderid>LEADER</leaderid><deviceid-000>LEADER</deviceid-000>
+<deviceid-001>MEMBER</deviceid-001></servicegroup></api>
+```
+
+The `<deviceid-NNN>` list names every member, and the leader is part of it.
+
+Changing a Spotify group's members means saving it again on the new set and
+removing it from the speakers that left. Spotify keeps the old line-up until
+the group is cast to again from the Spotify app; after that, new members join.
+Starting the group from Home Assistant (`select_source` on the Spotify media
+player) linked only the first new member in testing.
 
 ### Live multiroom link
 
-The live join is not a `<query>`. 32 and 33 reply `denied` and have no effect,
-and a one-shot 10113 connection cannot form or break a group. The Play-Fi app
-uses a persistent mutual-TLS session on TCP `10109` instead, which needs a
-Phorus client certificate; it is not used by the integration. See
-[PLAYFI_CONTROL.md](PLAYFI_CONTROL.md#multiroom-grouping).
+32 links and 33 unlinks a member. Both go to the **leader**, which must be
+playing, and name the member's Play-Fi id inside the command's element:
+
+```xml
+<api><query>32</query><remotelink><deviceid>MEMBER</deviceid></remotelink></api>
+<api><query>33</query><remoteunlink><deviceid>MEMBER</deviceid></remoteunlink></api>
+```
+
+The leader replies `<remotelink>granted</remotelink>` (or `remoteunlink`).
+Verified with a Loewe mr3 leader playing Spotify and Loewe mr3 and Philips
+TAW6505 members:
+
+- Without a session on the leader (status `available`), both reply `denied`.
+- With a bare `<deviceid>` instead of the wrapper, both reply `granted`, but 32
+  links nothing and 33 ignores the id and drops the leader's most recently
+  linked member.
+- A member joins 10 to 40 seconds after 32 and then reports status `linked`
+  and the leader's id in its broadcast `<linked>`; the leader stays `paired`.
+  An unlink takes effect within about 10 seconds.
 
 ### Starting a group from the network
 
@@ -137,6 +186,12 @@ its own has both empty. `777.777.777.777` also appears in `<paired>`, meaning
 no usable phone address.
 Membership is reconstructed by collecting announces whose `<linked>` names the
 same leader; no single message lists every member.
+
+The same broadcast lists the saved groups a speaker holds: one `<group>`
+element per speaker group (with `<name>` and `<leader>`) and one
+`<servicegroup>` per Spotify group (with `<name>`, `<servicetype>`,
+`<leaderid>` and the `<deviceid-NNN>` members). These are the stored
+definitions, not the live link.
 
 Seen on hardware: pressing a favourite button whose preset lists
 `linkeddeviceids` forms such a group within about 20 seconds. The
@@ -198,7 +253,7 @@ preset, not the live group.
 | 3 | `cancel` | Cancels a negotiation. Document is `<api><query>3</query><source>SOURCE</source><deviceid>ID</deviceid><devicemake>MAKE</devicemake><devicemodel>MODEL</devicemodel><devicename>NAME</devicename><deviceappalias>ALIAS</deviceappalias></api>`. |
 | 4 | `custom1` | Replies `?`. |
 | 7 | `end` | Replies `ok`. |
-| 32, 33 | `remotelink`, `remoteunlink` | Replied `denied`. |
+| 32, 33 | `remotelink`, `remoteunlink` | Live link. See [Live multiroom link](#live-multiroom-link). |
 
 ## No reply
 
@@ -230,8 +285,11 @@ Safe to build on:
    useful for names. 76 is not a read (see above). 1 is the only local signal
    for Spotify Connect: `paired` while the unit holds a session, which UPnP
    never shows.
-3. **Grouping**: 8 and 9 reply with their elements, but the group effect is not
-   confirmed and there is no group-state read on the local ports.
+3. **Saved groups**: 8 and 12 save and delete speaker groups, 18 and 19 save
+   and remove Spotify groups, on every member. Only a Spotify group plays
+   together, and only once it is cast to from Spotify.
+4. **Live link**: 32 and 33 to a playing leader, member id inside the
+   element. The live group is read from the broadcast.
 
 Do not expose 22, 24, 28, 41 to 44, 57, 69, 76 or 83 from an integration.
 
@@ -241,3 +299,7 @@ Besides now-playing (see [PLAYFI_CONTROL.md](PLAYFI_CONTROL.md)), the UDP
 announce carries `<autopower>` as a string (`on` when enabled).
 It is the only way found to read the ~10-minute auto standby setting; no local
 query sets it.
+
+`<redist>` is a capability mask. Bit 37 marks a speaker with a Power Sleep
+Timer and bit 38 says whether it is on. Bit 37 was not set on any unit tested
+(Loewe mr1, mr3, mr5 and Philips TAW6505).

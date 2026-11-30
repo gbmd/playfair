@@ -72,12 +72,11 @@ target level or `255` to mute; `IV` is the current internal volume.
 
 ## Multiroom grouping
 
-Live multiroom membership is not changed by any `<query>` on 10113. Queries
-8/9 and 18–21 only edit stored group definitions, and 32/33 reply `denied`
-without effect. The Play-Fi app forms and ends live groups over a separate,
-persistent mutual-TLS session on TCP `10109`, which requires a Phorus client
-certificate. The integration does not implement that channel; group playback
-is left to something like Music Assistant. The live membership can still be
+Queries 32 and 33 on 10113 link and unlink members live, sent to a leader
+that is playing (see
+[PLAYFI_QUERIES.md](PLAYFI_QUERIES.md#live-multiroom-link)); the integration
+uses them for `media_player.join` and `unjoin`. Queries 8 to 12 and 18 to 21
+only edit stored group definitions. The live membership can still be
 read from the broadcast (see
 [PLAYFI_QUERIES.md](PLAYFI_QUERIES.md#reading-the-live-group)).
 
