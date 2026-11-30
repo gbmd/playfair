@@ -1071,6 +1071,33 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
                     leader=leader if device_id == leader else "0",
                 )
             await self._send_group(rt, document, spotify)
+        # Saving a group again with fewer members drops the others: a speaker
+        # that still holds the group but is no longer listed gets it deleted.
+        for rt in self._loaded_speakers():
+            if rt in speakers:
+                continue
+            pf = rt.coordinator.data.playfi if rt.coordinator.data else None
+            stale = next(
+                (
+                    g
+                    for g in ((pf.spotify_groups if spotify else pf.groups) if pf else ())
+                    if g.name == name
+                ),
+                None,
+            )
+            if stale is None:
+                continue
+            device_id = self._group_id(rt)
+            if spotify:
+                document = playfi.service_group_command(
+                    playfi.QUERY_SERVICE_GROUP_REMOVE, device_id, name,
+                    stale.leader or leader, list(stale.members) or ids,
+                )
+            else:
+                document = playfi.group_command(
+                    playfi.QUERY_GROUP_DELETE, device_id, name
+                )
+            await self._send_group(rt, document, spotify)
 
     async def async_delete_group(self, name: str, spotify: bool = False) -> None:
         """Delete a saved group from every speaker that holds it.
