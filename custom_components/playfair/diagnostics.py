@@ -27,6 +27,9 @@ TO_REDACT = {
     # Multiroom: the leader's id, or the controller's IP address.
     "linked",
     "paired",
+    # Saved groups: Play-Fi ids of the leader and members.
+    "leader",
+    "members",
     "name",
     "uri",
     "image_url",

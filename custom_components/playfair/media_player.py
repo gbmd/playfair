@@ -46,7 +46,12 @@ from pychromecast.error import PyChromecastError
 
 from . import playfi
 from .const import CONF_SPOTIFY_ENTITY, DOMAIN, PLAYFI_IMAGE_PORT
-from .coordinator import ALIVE_WINDOW, PlayfairConfigEntry, PlayfairCoordinator
+from .coordinator import (
+    ALIVE_WINDOW,
+    PlayfairConfigEntry,
+    PlayfairCoordinator,
+    PlayfairRuntimeData,
+)
 from .playfi import (
     PLAYFI_AIRPLAY,
     PLAYFI_SOURCE_NAMES,
@@ -61,6 +66,7 @@ from .playfi_client import (
     async_get_session_state,
     async_play_preset,
     async_save_preset,
+    async_send_group,
     async_send_transport,
 )
 from .preset_sync import async_copy_presets
@@ -124,6 +130,8 @@ SERVICE_SET_PRESET = "set_preset"
 SERVICE_SYNC_PRESETS = "sync_presets"
 SERVICE_PLAYFI_DEBUG = "playfi_debug"
 SERVICE_SAVE_PRESET = "save_preset"
+SERVICE_CREATE_GROUP = "create_group"
+SERVICE_DELETE_GROUP = "delete_group"
 ATTR_MEDIA = "media"
 ATTR_NAME = "name"
 ATTR_SLOT = "slot"
@@ -133,6 +141,8 @@ ATTR_REPEAT = "repeat"
 ATTR_LINKED_SPEAKERS = "linked_speakers"
 ATTR_TARGETS = "targets"
 ATTR_DOCUMENT = "document"
+ATTR_MEMBERS = "members"
+ATTR_SPOTIFY = "spotify"
 
 BASE_FEATURES = (
     MediaPlayerEntityFeature.VOLUME_SET
@@ -196,6 +206,23 @@ async def async_setup_entry(
         SERVICE_SYNC_PRESETS,
         {vol.Required(ATTR_TARGETS): cv.entity_ids},
         "async_sync_presets",
+    )
+    platform.async_register_entity_service(
+        SERVICE_CREATE_GROUP,
+        {
+            vol.Required(ATTR_NAME): vol.All(cv.string, vol.Strip, vol.Length(min=1)),
+            vol.Required(ATTR_MEMBERS): cv.entity_ids,
+            vol.Optional(ATTR_SPOTIFY, default=False): cv.boolean,
+        },
+        "async_create_group",
+    )
+    platform.async_register_entity_service(
+        SERVICE_DELETE_GROUP,
+        {
+            vol.Required(ATTR_NAME): vol.All(cv.string, vol.Strip, vol.Length(min=1)),
+            vol.Optional(ATTR_SPOTIFY, default=False): cv.boolean,
+        },
+        "async_delete_group",
     )
     platform.async_register_entity_service(
         SERVICE_PLAYFI_DEBUG,
@@ -686,6 +713,11 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
             # leader's Play-Fi id on a member, the session holder on a leader.
             "playfi_linked_to": data.playfi.linked if data.playfi else None,
             "playfi_paired": data.playfi.paired if data.playfi else None,
+            # Saved groups (as the Play-Fi app shows them), from the broadcast.
+            "playfi_groups": [g.name for g in pf.groups] if (pf := data.playfi) else [],
+            "spotify_groups": [g.name for g in pf.spotify_groups] if pf else [],
+            # The Power Sleep Timer; None on a speaker that has none.
+            "power_sleep_mode": pf.power_sleep_mode if pf else None,
             # False on a model without preset buttons, which cannot hold
             # presets; the presets card and sync leave such speakers out.
             "preset_buttons": self._preset_buttons,
@@ -980,6 +1012,116 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
         except PlayFiError as err:
             raise HomeAssistantError(str(err)) from err
         return {"replies": replies, "device_id": _playfi_id(self._rt.device.udn)}
+
+    def _speaker_runtime(self, entity_id: str) -> PlayfairRuntimeData:
+        """The runtime data of another loaded speaker, by media player entity."""
+        reg = er.async_get(self.hass).async_get(entity_id)
+        entry = (
+            self.hass.config_entries.async_get_entry(reg.config_entry_id)
+            if reg is not None and reg.platform == DOMAIN and reg.config_entry_id
+            else None
+        )
+        if entry is None or getattr(entry, "runtime_data", None) is None:
+            raise ServiceValidationError(
+                f"{entity_id} is not a loaded Play-Fi speaker of this integration"
+            )
+        return entry.runtime_data
+
+    def _loaded_speakers(self) -> list[PlayfairRuntimeData]:
+        return [
+            entry.runtime_data
+            for entry in self.hass.config_entries.async_loaded_entries(DOMAIN)
+            if getattr(entry, "runtime_data", None) is not None
+        ]
+
+    @staticmethod
+    def _group_id(rt: PlayfairRuntimeData) -> str:
+        if (device_id := playfi.playfi_id(rt.device.udn)) is None:
+            raise HomeAssistantError(f"{rt.device.name}: no Play-Fi id in {rt.device.udn}")
+        return device_id
+
+    async def async_create_group(
+        self, name: str, members: list[str], spotify: bool = False
+    ) -> None:
+        """Save a group on its speakers, led by this one, as the Play-Fi app does.
+
+        A speaker group is a saved selection for the Play-Fi app; a Spotify
+        group appears in Spotify as one speaker that plays on every member.
+        """
+        if len(name) > playfi.MAX_NAME_LENGTH:
+            raise ServiceValidationError(
+                f"Group names can have at most {playfi.MAX_NAME_LENGTH} characters"
+            )
+        others = [self._speaker_runtime(e) for e in dict.fromkeys(members)]
+        others = [rt for rt in others if rt is not self._rt]
+        if not others:
+            raise ServiceValidationError("A group needs at least one other speaker")
+        speakers = [self._rt, *others]
+        ids = [self._group_id(rt) for rt in speakers]
+        leader = ids[0]
+        for rt, device_id in zip(speakers, ids, strict=True):
+            if spotify:
+                document = playfi.service_group_command(
+                    playfi.QUERY_SERVICE_GROUP_ADD, device_id, name, leader, ids
+                )
+            else:
+                # The leader is named only to the leader; members get "0".
+                document = playfi.group_command(
+                    playfi.QUERY_GROUP_ADD, device_id, name,
+                    leader=leader if device_id == leader else "0",
+                )
+            await self._send_group(rt, document, spotify)
+
+    async def async_delete_group(self, name: str, spotify: bool = False) -> None:
+        """Delete a saved group from every speaker that holds it.
+
+        Each speaker keeps its own copy; the Play-Fi app deletes a speaker
+        group only on its leader, so copies can linger on the members.
+        """
+        speakers = self._loaded_speakers()
+        holders = [
+            rt
+            for rt in speakers
+            if (pf := rt.coordinator.data.playfi if rt.coordinator.data else None)
+            and any(
+                g.name == name for g in (pf.spotify_groups if spotify else pf.groups)
+            )
+        ]
+        if not holders:
+            kind = "Spotify group" if spotify else "speaker group"
+            raise ServiceValidationError(
+                f"No speaker reports a {kind} named {name!r}"
+            )
+        ids = [self._group_id(rt) for rt in holders]
+        if spotify:
+            group = next(
+                g
+                for rt in holders
+                for g in rt.coordinator.data.playfi.spotify_groups
+                if g.name == name
+            )
+            leader = group.leader or ids[0]
+            member_ids = list(dict.fromkeys([*group.members, *ids]))
+        for rt, device_id in zip(holders, ids, strict=True):
+            if spotify:
+                document = playfi.service_group_command(
+                    playfi.QUERY_SERVICE_GROUP_REMOVE, device_id, name, leader,
+                    member_ids,
+                )
+            else:
+                document = playfi.group_command(
+                    playfi.QUERY_GROUP_DELETE, device_id, name
+                )
+            await self._send_group(rt, document, spotify)
+
+    @staticmethod
+    async def _send_group(rt: PlayfairRuntimeData, document: str, spotify: bool) -> None:
+        try:
+            await async_send_group(
+                rt.speaker.host, document, "servicegroup" if spotify else "group"
+            )
+        except PlayFiError as err:
+            raise HomeAssistantError(f"{rt.device.name}: {err}") from err
 
     @_command
     async def async_sync_presets(self, targets: list[str]) -> None:

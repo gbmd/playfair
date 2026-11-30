@@ -229,6 +229,18 @@ async def _async_command(host: str, document: str, element: str) -> None:
         raise PlayFiError(f"speaker replied {result}")
 
 
+async def async_send_group(host: str, document: str, element: str) -> None:
+    """Send a saved-group document; raise if the speaker denies it.
+
+    Some group commands (query 12) are acknowledged without a reply, so no
+    reply is not an error here.
+    """
+    docs = await _async_send(host, document)
+    result = playfi.reply_result(docs, element) if docs else None
+    if playfi.is_denied(result):
+        raise PlayFiError(f"speaker replied {result}")
+
+
 async def async_send_transport(host: str, code: int) -> None:
     """Send a transport-control command to the speaker."""
     await _async_command(host, playfi.transport_command(code), "transport")
