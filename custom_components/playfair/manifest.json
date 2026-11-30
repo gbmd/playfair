@@ -32,5 +32,5 @@
       "deviceType": "urn:schemas-upnp-org:device:MediaRenderer:1"
     }
   ],
-  "version": "0.9.17"
+  "version": "1.0.0"
 }
