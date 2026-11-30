@@ -178,7 +178,7 @@
       "fields": {
         "document": {
           "name": "Document",
-          "description": "One <api> document with a single <query> of 1, 8, 9, 10, 32 or 33."
+          "description": "One Play-Fi API document containing a single query: 1, 8, 9, 10, 32 or 33."
         }
       }
     }
