@@ -484,9 +484,27 @@ data:
 unlinks every member. `group_members` lists the group, leader first, on the
 leader and on every member.
 
-- The leader has to be playing (Spotify Connect, AirPlay, a preset and so on).
-  A speaker with nothing playing refuses the join.
+What the leader plays decides whether members can follow:
+
+| Leader plays | Members play along |
+| --- | --- |
+| Spotify Connect | Yes |
+| A favourite (preset button, or `play_media` with a preset) | Yes |
+| A service started in the Play-Fi app (tested with TuneIn) | Yes |
+| Chromecast: `play_media` URLs, TTS, Music Assistant | No |
+| AirPlay | No |
+
+With Chromecast or AirPlay the leader accepts the join, but the members never
+start. Use Music Assistant's own groups for those.
+
+- The leader has to be playing. A speaker with nothing playing refuses the
+  join.
 - A member takes 10 to 40 seconds to start playing.
+- Pausing the leader keeps the group. Switching the leader to another source
+  (for example from Spotify to AirPlay or Chromecast), or ending its session,
+  ends the group.
+- A Play-Fi app service such as TuneIn runs from the phone with the Play-Fi
+  app, so Home Assistant cannot start one by itself; only join speakers to it.
 - A speaker that is a member cannot lead; join to its leader instead.
 
 ### Saved groups

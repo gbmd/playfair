@@ -166,6 +166,30 @@ TAW6505 members:
   and the leader's id in its broadcast `<linked>`; the leader stays `paired`.
   An unlink takes effect within about 10 seconds.
 
+Whether members play along depends on the leader's source. The `<paired>`
+value in the leader's broadcast shows who holds its session:
+
+| Leader's source | `<paired>` | 32 replies | Member joins |
+| --- | --- | --- | --- |
+| Spotify Connect, or a preset (66 or button) | `666.666.666.666` | `granted` | Yes |
+| Play-Fi app service (TuneIn) | The phone's IP | `granted` | Yes (Loewe and Philips) |
+| Chromecast (default media receiver) | `11.22.33.44` | `granted` | No, not within a minute (tested twice) |
+| AirPlay | `0.0.0.0` | `granted` | No, not within a minute |
+
+Tested on Loewe mr3 leaders (Desk, Küche 2) with Loewe mr3 and Philips
+TAW6505 members. Further observations:
+
+- Pausing the leader keeps the link: the leader stays `paired`, the member
+  `linked`.
+- When the leader changes source (Spotify to Chromecast, Spotify to AirPlay)
+  or its session ends (the Play-Fi app stops), its members drop back to
+  `available`. 33 then replies `denied`, as there is no session left.
+- While the leader switched to Chromecast, it refused TCP connections on 10113
+  for about 45 seconds, then answered again.
+- A Play-Fi app service is held by the phone (`<paired>` is its IP). No local
+  query starts one: 62 to 65 are acknowledged and discarded, and presets
+  written with 61 accept only Spotify.
+
 ### Starting a group from the network
 
 The only network query that starts a preset is 66, and it plays on the local
