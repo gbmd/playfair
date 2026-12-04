@@ -78,7 +78,7 @@ DEBUG_QUERIES = frozenset(
 )
 # Only these queries are ever sent. Every one of them is verified on hardware as
 # a pure read or as a command the integration means to send. The disruptive
-# ones (22, 24, 28, 41-44, 57, 69, 83) must never be added here, nor 76: a bare
+# ones (24, 28, 41-44, 57, 69, 83) must never be added here, nor 76: a bare
 # 76 was seen to flip the home theater flag between reads.
 SAFE_QUERIES = frozenset(
     {

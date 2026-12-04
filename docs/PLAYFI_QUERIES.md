@@ -53,7 +53,7 @@ Treat every **Ack** row as a possible write.
 | --- | --- | --- | --- |
 | 1 | `status` | Read | Session state. See [Session plumbing](#session-plumbing). |
 | 8 | `group_add_device` | Write | Save a speaker group. See [Grouping and multichannel](#grouping-and-multichannel). |
-| 12 | — | Write | Delete a saved speaker group. Acknowledged without a reply. |
+| 12 | `group_delete` | Write | Delete a saved speaker group. See [Grouping and multichannel](#grouping-and-multichannel). |
 | 18 | `service_group_add` | Write | Save a Spotify group. |
 | 19 | `service_group_remove` | Write | Remove a Spotify group. |
 | 32 | `remotelink` | Write | Link a member to the playing leader. See [Live multiroom link](#live-multiroom-link). |
@@ -96,9 +96,9 @@ The UPnP `ListPresets` and `SelectPreset` actions are reported to return 501 (se
 | 9 | `group_remove_device` | Write |
 | 10 | `group_edit_device` | Ack |
 | 11 | — | Ack, no reply |
-| 12 | — | Write, no reply. Deletes a saved speaker group (verified) |
-| 13 | `add_multichannel` | Write |
-| 14 | `remove_multichannel` | Write |
+| 12 | `group_delete` | Write. Deletes a saved speaker group (verified) |
+| 13 | `add_multichannel` | Write. Creates a stereo pair (verified, see [Stereo pairs](#stereo-pairs)) |
+| 14 | `remove_multichannel` | Write. Removes a stereo pair (verified) |
 | 15 | `rename_multichannel` | Write |
 | 40 | `swap_multichannel` | Ack |
 | 18, 19 | `service_group_add`, `service_group_remove` | Write (verified) |
@@ -123,9 +123,18 @@ Philips units), is:
 ```
 
 `<leader>` holds the leader's Play-Fi id on the leader and `0` on the members.
-8 replies with its element; 12 takes the same document and acknowledges it
-silently, without a reply. The Play-Fi app deletes a speaker group only on its
-leader, so copies can stay behind on the members.
+8 replies with its element. 12 takes the same document; early tests saw no
+reply, while in a capture of the Play-Fi app the leader answered
+`<group_delete>granted</group_delete>` (twice in one reply). The app sends 12
+only to the leader, with an empty `<leader>`, so copies can stay behind on the
+members:
+
+```xml
+<api><query>12</query><deviceid>LEADER</deviceid><group><name>NAME</name>
+<oldname>NAME</oldname><channel></channel><leader></leader></group></api>
+```
+
+The app's 8 documents in the same capture were identical to the integration's.
 
 The Spotify group document (18 to save, 19 to remove) is:
 
@@ -143,6 +152,25 @@ removing it from the speakers that left. Spotify keeps the old line-up until
 the group is cast to again from the Spotify app; after that, new members join.
 Starting the group from Home Assistant (`select_source` on the Spotify media
 player) linked only the first new member in testing.
+
+### Stereo pairs
+
+A stereo pair (multichannel) is made of two speakers, one per channel. Captured
+from the Play-Fi app pairing two Loewe mr3 units: 13 goes to **each** speaker
+with the same document except `<channel>`, `l` for the left and `r` for the
+right speaker. `<deviceid>` is empty, and the name carries both Play-Fi ids,
+left first, joined with `$`:
+
+```xml
+<api><query>13</query><deviceid></deviceid><multichannel>
+<name>ROOM$LEFTID$RIGHTID</name><oldname></oldname><channel>l</channel>
+</multichannel></api>
+```
+
+Each speaker replies `<add_multichannel>granted</add_multichannel>`. Removing
+the pair sends 14 with exactly the same two documents; each replies
+`<remove_multichannel>granted</remove_multichannel>`. 15 (rename) and 40 (swap
+channels) were not captured.
 
 ### Live multiroom link
 
@@ -268,7 +296,7 @@ TAW6505 member). AirPlay is told apart by its `msource` `airplay_media`.
 | 73 | `connection_enable` | Ack | `<connectionenable>N</connectionenable>`. |
 | 17 | `remote_volume` | Ack | `<remotevolume>VALUE</remotevolume>`. |
 | 28 | `powermode` | Ack, possibly disruptive | `<powermode>N</powermode>`. |
-| 22 | `stop_redist` | Ack | Bare query. |
+| 22 | `stop_redist` | Write | Bare `<api><query>22</query></api>`, replies `granted`. This is the Play-Fi app's **Close zone**: the speaker ends its session, its live group is dissolved and the speakers go idle (captured from the app and seen on Loewe mr3). |
 
 ## Cast, firmware and cloud services
 
@@ -332,8 +360,12 @@ Safe to build on:
    together, and only once it is cast to from Spotify.
 4. **Live link**: 32 and 33 to a playing leader, member id inside the
    element. The live group is read from the broadcast.
+5. **Stereo pairs**: 13 and 14 to both speakers, channel `l` and `r`, name
+   `ROOM$LEFTID$RIGHTID`.
+6. **Close zone**: a bare 22 to a speaker stops its playback and dissolves its
+   live group.
 
-Do not expose 22, 24, 28, 41 to 44, 57, 69, 76 or 83 from an integration.
+Do not expose 24, 28, 41 to 44, 57, 69, 76 or 83 from an integration.
 
 ## The announce broadcast
 
