@@ -616,6 +616,10 @@ The sensor belongs to the integration rather than to one speaker: it sits on a
 **Playfair** service device, stays while any speaker is loaded, and keeps its
 entity ID when speakers are reloaded or removed.
 
+Tested with seven speakers (Loewe klang mr1, mr3, mr5 and a Philips TAW6505),
+including a live Spotify group of a Loewe leader with a Loewe and a Philips
+member.
+
 A Markdown card that lists every group:
 
 ```yaml
@@ -696,14 +700,17 @@ Both speakers are told about the pair. If the right speaker refuses, the left
 one is taken out of the pair again and the action fails. The room name cannot
 contain `$`.
 
-The commands are the ones the Play-Fi app sends to pair two Loewe mr3
-(captured); the action itself and other models are not tested on hardware yet.
+Tested on two Loewe klang mr3: the pair made with `create_stereo_pair`
+showed up in the Play-Fi app, and `remove_stereo_pair` was accepted by both
+speakers. Other models are untested.
 
 ### Close zone
 
 `playfair.close_zone` does what **Close zone** does in the Play-Fi app: the
 speaker stops playing and ends its session, its live group is dissolved, and
-the speakers go idle. It can target several speakers at once.
+the speakers go idle. It can target several speakers at once. The command is
+the one the app sends for Close zone (captured from the app); the action was
+tested on Loewe klang mr3, so far only on idle speakers.
 
 ```yaml
 action: playfair.close_zone
