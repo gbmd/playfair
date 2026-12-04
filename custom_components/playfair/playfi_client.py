@@ -241,6 +241,50 @@ async def async_send_group(host: str, document: str, element: str) -> None:
         raise PlayFiError(f"speaker replied {result}")
 
 
+async def _async_granted(host: str, document: str, element: str) -> None:
+    """Send a command; raise unless the speaker replies ``granted``."""
+    docs = await _async_send(host, document)
+    if not docs:
+        raise PlayFiError("no reply from the speaker")
+    result = playfi.reply_result(docs, element)
+    if result != "granted":
+        raise PlayFiError(f"speaker replied {result or 'without ' + element}")
+
+
+async def async_add_stereo_pair(
+    host: str, name: str, left_id: str, right_id: str, channel: str
+) -> None:
+    """Make the speaker at ``host`` the ``channel`` (l or r) of a stereo pair.
+
+    The same document, apart from the channel, goes to both speakers.
+    """
+    await _async_granted(
+        host,
+        playfi.multichannel_command(
+            playfi.QUERY_MULTICHANNEL_ADD, name, left_id, right_id, channel
+        ),
+        "add_multichannel",
+    )
+
+
+async def async_remove_stereo_pair(
+    host: str, name: str, left_id: str, right_id: str, channel: str
+) -> None:
+    """Take the speaker at ``host`` out of a stereo pair (query 14)."""
+    await _async_granted(
+        host,
+        playfi.multichannel_command(
+            playfi.QUERY_MULTICHANNEL_REMOVE, name, left_id, right_id, channel
+        ),
+        "remove_multichannel",
+    )
+
+
+async def async_close_zone(host: str) -> None:
+    """Close the speaker's zone (query 22): end its session and live group."""
+    await _async_granted(host, playfi.close_zone_command(), "stop_redist")
+
+
 async def async_remote_link(host: str, device_id: str) -> None:
     """Link a member to the leader at ``host``; raise if the leader denies it.
 

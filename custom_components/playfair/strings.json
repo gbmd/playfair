@@ -216,6 +216,38 @@
           "description": "Delete a Spotify group instead of a speaker group."
         }
       }
+    },
+    "create_stereo_pair": {
+      "name": "Create stereo pair",
+      "description": "Pairs the targeted speaker, which plays the left channel, with another speaker that plays the right channel, as the Play-Fi app does. Verified with two Loewe mr3.",
+      "fields": {
+        "right": {
+          "name": "Right speaker",
+          "description": "The speaker that plays the right channel. It must be another speaker of this integration."
+        },
+        "name": {
+          "name": "Room name",
+          "description": "The pair's room name, as the Play-Fi app shows it. It cannot contain a dollar sign."
+        }
+      }
+    },
+    "remove_stereo_pair": {
+      "name": "Remove stereo pair",
+      "description": "Splits a stereo pair on both speakers. Target the left speaker and give the same right speaker and room name the pair was created with.",
+      "fields": {
+        "right": {
+          "name": "Right speaker",
+          "description": "The speaker that plays the right channel of the pair."
+        },
+        "name": {
+          "name": "Room name",
+          "description": "The pair's room name, as it was created."
+        }
+      }
+    },
+    "close_zone": {
+      "name": "Close zone",
+      "description": "Does what the Play-Fi app's Close zone does: the speaker stops playing and ends its session, its live group is dissolved and the speakers go idle."
     }
   },
   "issues": {

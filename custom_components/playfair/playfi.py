@@ -54,10 +54,14 @@ QUERY_GROUP_ADD = 8
 QUERY_GROUP_REMOVE = 9
 QUERY_GROUP_EDIT = 10
 QUERY_GROUP_DELETE = 12
+QUERY_MULTICHANNEL_ADD = 13
+QUERY_MULTICHANNEL_REMOVE = 14
 QUERY_SERVICE_GROUP_ADD = 18
 QUERY_SERVICE_GROUP_REMOVE = 19
 QUERY_REMOTE_LINK = 32
 QUERY_REMOTE_UNLINK = 33
+# The Play-Fi app's "Close zone": the speaker ends its session (stop_redist).
+QUERY_CLOSE_ZONE = 22
 # The service type of a Spotify group (service group queries 18 and 19).
 SERVICE_TYPE_SPOTIFY = "servicetype-spotify-connect"
 # Bits of the announce's capability mask (<redist>): the speaker has the
@@ -79,7 +83,8 @@ DEBUG_QUERIES = frozenset(
 # Only these queries are ever sent. Every one of them is verified on hardware as
 # a pure read or as a command the integration means to send. The disruptive
 # ones (24, 28, 41-44, 57, 69, 83) must never be added here, nor 76: a bare
-# 76 was seen to flip the home theater flag between reads.
+# 76 was seen to flip the home theater flag between reads. 22 does disrupt
+# playback, but on purpose: it is only sent by the close_zone action.
 SAFE_QUERIES = frozenset(
     {
         QUERY_STATUS,
@@ -102,6 +107,12 @@ SAFE_QUERIES = frozenset(
         # member to link or unlink (verified on Loewe and Philips units).
         QUERY_REMOTE_LINK,
         QUERY_REMOTE_UNLINK,
+        # Stereo pairs: sent to both speakers of the pair (verified on two
+        # Loewe mr3 units, captured from the Play-Fi app).
+        QUERY_MULTICHANNEL_ADD,
+        QUERY_MULTICHANNEL_REMOVE,
+        # Close zone: ends the speaker's session and dissolves its live group.
+        QUERY_CLOSE_ZONE,
     }
 )
 
@@ -901,6 +912,51 @@ def remote_link_command(device_id: str) -> str:
     return query_command(
         QUERY_REMOTE_LINK, f"<remotelink>{_field('deviceid', device_id)}</remotelink>"
     )
+
+
+# Stereo pair channels: the left and the right speaker.
+STEREO_CHANNELS = ("l", "r")
+# Separates the room name from the two Play-Fi ids in a stereo pair's name.
+_STEREO_SEPARATOR = "$"
+
+
+def multichannel_command(
+    query: int, name: str, left_id: str, right_id: str, channel: str
+) -> str:
+    """A stereo pair document (13 add, 14 remove) for one of its two speakers.
+
+    Both speakers get the same document except ``channel``: ``l`` for the left
+    speaker, ``r`` for the right. ``<deviceid>`` stays empty, and the name
+    carries both Play-Fi ids, left first: ``ROOM$LEFTID$RIGHTID``.
+    """
+    if query not in (QUERY_MULTICHANNEL_ADD, QUERY_MULTICHANNEL_REMOVE):
+        raise ValueError(f"Play-Fi query {query} is not a stereo pair query")
+    if channel not in STEREO_CHANNELS:
+        raise ValueError(f"a stereo pair channel is l or r, not {channel!r}")
+    name = name.strip()
+    if not name or len(name) > MAX_NAME_LENGTH:
+        raise ValueError(f"a room name needs 1 to {MAX_NAME_LENGTH} characters")
+    if _STEREO_SEPARATOR in name:
+        raise ValueError(f"a room name cannot contain {_STEREO_SEPARATOR!r}")
+    for device_id in (left_id, right_id):
+        if not _PLAYFI_ID.fullmatch(device_id):
+            raise ValueError(f"not a Play-Fi id: {device_id!r}")
+    if left_id == right_id:
+        raise ValueError("a stereo pair needs two different speakers")
+    full_name = _STEREO_SEPARATOR.join((name, left_id, right_id))
+    body = _field("name", full_name) + _field("oldname", "") + _field("channel", channel)
+    return query_command(
+        query, f"{_field('deviceid', '')}<multichannel>{body}</multichannel>"
+    )
+
+
+def close_zone_command() -> str:
+    """The Play-Fi app's "Close zone" (query 22): a bare document.
+
+    The speaker ends its session, its live group is dissolved and the
+    speakers go idle. It replies ``<stop_redist>granted</stop_redist>``.
+    """
+    return query_command(QUERY_CLOSE_ZONE)
 
 
 def remote_unlink_command(device_id: str) -> str:

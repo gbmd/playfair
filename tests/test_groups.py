@@ -314,3 +314,205 @@ async def test_saving_a_group_again_leaves_unrelated_speakers_alone(
         await _call(hass, "create_group", name="Pair", members=[OTHER_ENTITY])
 
     assert set(sent) == {HOST, OTHER_HOST}
+
+
+# ---- stereo pairs and close zone ---------------------------------------------
+
+# Captured from the Play-Fi app pairing two Loewe mr3 units.
+CAPTURED_PAIR_LEFT = (
+    "<api><query>13</query><deviceid></deviceid><multichannel>"
+    "<name>Familienzimmer$62b60626ca33$62b60626cdae</name><oldname></oldname>"
+    "<channel>l</channel></multichannel></api>"
+)
+
+
+def test_multichannel_command_matches_the_capture() -> None:
+    args = ("Familienzimmer", "62b60626ca33", "62b60626cdae")
+    assert playfi.multichannel_command(
+        playfi.QUERY_MULTICHANNEL_ADD, *args, "l"
+    ) == CAPTURED_PAIR_LEFT
+    assert playfi.multichannel_command(
+        playfi.QUERY_MULTICHANNEL_ADD, *args, "r"
+    ) == CAPTURED_PAIR_LEFT.replace("<channel>l<", "<channel>r<")
+    # Removing sends exactly the same documents with query 14.
+    assert playfi.multichannel_command(
+        playfi.QUERY_MULTICHANNEL_REMOVE, *args, "l"
+    ) == CAPTURED_PAIR_LEFT.replace("<query>13<", "<query>14<")
+
+
+def test_multichannel_command_escapes_and_validates() -> None:
+    doc = playfi.multichannel_command(
+        playfi.QUERY_MULTICHANNEL_ADD, "Küche & Bad", "62b600000011", "62b600000012", "l"
+    )
+    assert "<name>Küche &amp; Bad$62b600000011$62b600000012</name>" in doc
+    bad = [
+        (playfi.QUERY_MULTICHANNEL_ADD, "A$B", "62b600000011", "62b600000012", "l"),
+        (playfi.QUERY_MULTICHANNEL_ADD, " ", "62b600000011", "62b600000012", "l"),
+        (playfi.QUERY_MULTICHANNEL_ADD, "Room", "62b600000011", "62b600000012", "c"),
+        (playfi.QUERY_MULTICHANNEL_ADD, "Room", "62b600000011", "62b600000011", "l"),
+        (playfi.QUERY_MULTICHANNEL_ADD, "Room", "not-an-id", "62b600000012", "l"),
+        (playfi.QUERY_GROUP_ADD, "Room", "62b600000011", "62b600000012", "l"),
+    ]
+    for args in bad:
+        with pytest.raises(ValueError):
+            playfi.multichannel_command(*args)
+
+
+def test_close_zone_command_is_bare() -> None:
+    assert playfi.close_zone_command() == "<api><query>22</query></api>"
+    assert playfi.QUERY_CLOSE_ZONE in playfi.SAFE_QUERIES
+
+
+@pytest.mark.parametrize(
+    ("func", "args", "element"),
+    [
+        ("async_add_stereo_pair", ("R", LEADER_ID, OTHER_ID, "l"), "add_multichannel"),
+        ("async_remove_stereo_pair", ("R", LEADER_ID, OTHER_ID, "l"), "remove_multichannel"),
+        ("async_close_zone", (), "stop_redist"),
+    ],
+)
+async def test_client_requires_granted(func, args, element) -> None:
+    from custom_components.playfair import playfi_client
+
+    async def reply(result):
+        async def send(host, document, **kw):
+            return [f"<api><{element}>{result}</{element}></api>"] if result else []
+        return send
+
+    with patch.object(playfi_client, "_async_send", await reply("granted")):
+        await getattr(playfi_client, func)(HOST, *args)
+    for result in ("denied", None):
+        with (
+            patch.object(playfi_client, "_async_send", await reply(result)),
+            pytest.raises(playfi_client.PlayFiError),
+        ):
+            await getattr(playfi_client, func)(HOST, *args)
+
+
+def _pair_calls(sent: list) -> list[tuple[str, str, str, str]]:
+    """(kind, host, channel, name) of each stereo pair call."""
+    return [(kind, host, channel, name) for kind, host, name, _l, _r, channel in sent]
+
+
+@pytest.fixture
+def pair_client():
+    """Patch the stereo pair sends; ``fail`` holds (kind, host) pairs to refuse."""
+    from custom_components.playfair.playfi_client import PlayFiError
+
+    sent: list = []
+    fail: set[tuple[str, str]] = set()
+
+    def make(kind):
+        async def send(host, name, left_id, right_id, channel):
+            sent.append((kind, host, name, left_id, right_id, channel))
+            if (kind, host) in fail:
+                raise PlayFiError("speaker replied denied")
+        return send
+
+    with (
+        patch("custom_components.playfair.media_player.async_add_stereo_pair", make("add")),
+        patch(
+            "custom_components.playfair.media_player.async_remove_stereo_pair",
+            make("remove"),
+        ),
+    ):
+        yield SimpleNamespace(sent=sent, fail=fail)
+
+
+async def test_create_stereo_pair_routes_channels(
+    hass: HomeAssistant, setup, pair_client
+) -> None:
+    _other_entry(hass)
+    await _call(hass, "create_stereo_pair", right=OTHER_ENTITY, name="Familienzimmer")
+
+    assert _pair_calls(pair_client.sent) == [
+        ("add", HOST, "l", "Familienzimmer"),
+        ("add", OTHER_HOST, "r", "Familienzimmer"),
+    ]
+    # Both get the same ids, the target (left) first.
+    assert {(s[3], s[4]) for s in pair_client.sent} == {(LEADER_ID, OTHER_ID)}
+
+
+async def test_create_stereo_pair_rolls_back_the_left_speaker(
+    hass: HomeAssistant, setup, pair_client
+) -> None:
+    from homeassistant.exceptions import HomeAssistantError
+
+    _other_entry(hass)
+    pair_client.fail.add(("add", OTHER_HOST))
+    with pytest.raises(HomeAssistantError, match="refused the stereo pair"):
+        await _call(hass, "create_stereo_pair", right=OTHER_ENTITY, name="Room")
+
+    assert _pair_calls(pair_client.sent) == [
+        ("add", HOST, "l", "Room"),
+        ("add", OTHER_HOST, "r", "Room"),
+        ("remove", HOST, "l", "Room"),
+    ]
+
+
+async def test_create_stereo_pair_stops_when_the_left_refuses(
+    hass: HomeAssistant, setup, pair_client
+) -> None:
+    from homeassistant.exceptions import HomeAssistantError
+
+    _other_entry(hass)
+    pair_client.fail.add(("add", HOST))
+    with pytest.raises(HomeAssistantError):
+        await _call(hass, "create_stereo_pair", right=OTHER_ENTITY, name="Room")
+
+    assert _pair_calls(pair_client.sent) == [("add", HOST, "l", "Room")]
+
+
+async def test_remove_stereo_pair_tries_both_speakers(
+    hass: HomeAssistant, setup, pair_client
+) -> None:
+    from homeassistant.exceptions import HomeAssistantError
+
+    _other_entry(hass)
+    await _call(hass, "remove_stereo_pair", right=OTHER_ENTITY, name="Room")
+    assert _pair_calls(pair_client.sent) == [
+        ("remove", HOST, "l", "Room"),
+        ("remove", OTHER_HOST, "r", "Room"),
+    ]
+
+    # A refusal on the left still sends to the right, then reports it.
+    pair_client.sent.clear()
+    pair_client.fail.add(("remove", HOST))
+    with pytest.raises(HomeAssistantError, match="failed on"):
+        await _call(hass, "remove_stereo_pair", right=OTHER_ENTITY, name="Room")
+    assert [host for _k, host, *_ in pair_client.sent] == [HOST, OTHER_HOST]
+
+
+@pytest.mark.parametrize("service", ["create_stereo_pair", "remove_stereo_pair"])
+async def test_stereo_pair_validation(
+    hass: HomeAssistant, setup, pair_client, service
+) -> None:
+    _other_entry(hass)
+    with pytest.raises(ServiceValidationError, match="two speakers"):
+        await _call(hass, service, right=ENTITY_ID, name="Room")
+    with pytest.raises(ServiceValidationError, match=r"\$"):
+        await _call(hass, service, right=OTHER_ENTITY, name="A$B")
+    with pytest.raises(ServiceValidationError, match="not a loaded Play-Fi speaker"):
+        await _call(hass, service, right="media_player.someone_else", name="Room")
+    assert pair_client.sent == []
+
+
+async def test_close_zone_sends_22_to_each_target(hass: HomeAssistant, setup) -> None:
+    from custom_components.playfair import playfi_client
+
+    # Home Assistant calls the entity method once per target; the fakes for
+    # other speakers have no entity, so this checks the one real speaker.
+    hosts: list[str] = []
+    documents: list[str] = []
+
+    async def send(host, document, **kw):
+        hosts.append(host)
+        documents.append(document)
+        return ["<api><stop_redist>granted</stop_redist></api>"]
+
+    with patch.object(playfi_client, "_async_send", send):
+        await hass.services.async_call(
+            DOMAIN, "close_zone", {"entity_id": [ENTITY_ID]}, blocking=True
+        )
+    assert hosts == [HOST]
+    assert documents == ["<api><query>22</query></api>"]

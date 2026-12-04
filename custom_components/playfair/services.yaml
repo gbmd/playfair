@@ -110,3 +110,42 @@ delete_group:
       default: false
       selector:
         boolean:
+create_stereo_pair:
+  target:
+    entity:
+      integration: playfair
+      domain: media_player
+  fields:
+    right:
+      required: true
+      selector:
+        entity:
+          integration: playfair
+          domain: media_player
+    name:
+      required: true
+      example: "Living room"
+      selector:
+        text:
+remove_stereo_pair:
+  target:
+    entity:
+      integration: playfair
+      domain: media_player
+  fields:
+    right:
+      required: true
+      selector:
+        entity:
+          integration: playfair
+          domain: media_player
+    name:
+      required: true
+      example: "Living room"
+      selector:
+        text:
+close_zone:
+  target:
+    entity:
+      integration: playfair
+      domain: media_player
