@@ -238,6 +238,16 @@ preset, not the live group.
 | 34, 35, 39 | `headfi` | Ack | `<headfi>` with `deviceid`, `input` and `headphoneonly`. |
 | 37 | `headfi` | **Read** | Replies the current headphone/line input, e.g. `<headfi>AUX</headfi>`; the Philips TAW6505 reports `<headfi>AUX_IN</headfi>`. Treat the value as a model-specific label. |
 | 38 | `headfi` | Ack | Replied `denied`. |
+
+The `headfi` queries do not switch the input. Tested on a Loewe klang mr3
+(firmware 50871009), idle, with query 37 reading `AUX`: 34, 35 and 39 with
+`<headfi><deviceid>ID</deviceid><input>VALUE</input><headphoneonly>0</headphoneonly></headfi>`
+all replied `granted` for `AUX`, `BLUETOOTH`, `BT` and a made-up value alike;
+37 still read `AUX` afterwards, the session stayed `available` and the
+broadcast showed no source change. A bare 38 replied `denied`. The name
+suggests Play-Fi's headphone feature (streaming a speaker's input to the app),
+not input selection. No local query that selects Bluetooth or another input
+is known.
 | 16 | `audio_cue` | Ack | `<audiocue>` with an optional `<channel>`. |
 
 ## Identity and network
