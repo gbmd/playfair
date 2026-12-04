@@ -93,6 +93,43 @@ async def test_join_explains_a_denied_link(hass: HomeAssistant, setup) -> None: 
         await _join(hass, [OTHER_ENTITY])
 
 
+@pytest.mark.parametrize(
+    ("paired", "source"), [("11.22.33.44", "Chromecast"), ("0.0.0.0", "AirPlay")]
+)
+async def test_join_refuses_a_source_members_cannot_follow(
+    hass: HomeAssistant, setup, paired: str, source: str  # noqa: F811
+) -> None:
+    _other_entry(hass)
+    await _set_announce(hass, setup, linked=None, paired=paired)
+    sent: list[str] = []
+
+    async def link(host, device_id):
+        sent.append(device_id)
+
+    with (
+        patch(f"{MP}.async_remote_link", link),
+        pytest.raises(ServiceValidationError, match=f"plays {source}"),
+    ):
+        await _join(hass, [OTHER_ENTITY])
+    assert sent == []
+
+
+async def test_join_allows_a_spotify_or_app_session(
+    hass: HomeAssistant, setup  # noqa: F811
+) -> None:
+    _other_entry(hass)
+    sent: list[str] = []
+
+    async def link(host, device_id):
+        sent.append(device_id)
+
+    for paired in ("666.666.666.666", "192.0.2.64"):
+        await _set_announce(hass, setup, linked=None, paired=paired)
+        with patch(f"{MP}.async_remote_link", link):
+            await _join(hass, [OTHER_ENTITY])
+    assert sent == [OTHER_ID, OTHER_ID]
+
+
 async def test_join_on_a_member_is_rejected(hass: HomeAssistant, setup) -> None:  # noqa: F811
     _other_entry(hass)
     await _set_announce(hass, setup, linked=OTHER_ID)

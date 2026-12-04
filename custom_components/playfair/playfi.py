@@ -843,6 +843,14 @@ def service_group_command(
     )
 
 
+# <paired> values of sessions whose audio a linked member does not play: the
+# leader grants the link, but members never start (verified on hardware).
+UNGROUPABLE_SESSIONS = {
+    "11.22.33.44": "Chromecast",
+    "0.0.0.0": "AirPlay",
+}
+
+
 def remote_link_command(device_id: str) -> str:
     """Link a member to the speaker this goes to, which must be playing.
 
