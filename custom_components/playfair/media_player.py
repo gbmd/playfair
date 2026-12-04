@@ -715,6 +715,9 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
             # Play-Fi multiroom group, from the speaker's broadcast: the
             # leader's Play-Fi id on a member, the session holder on a leader.
             "playfi_linked_to": data.playfi.linked if data.playfi else None,
+            # The live group's leader as an entity, on the leader and its
+            # members; None when not grouped or the leader is not loaded.
+            "group_leader": next(iter(self._live_group()), None),
             "playfi_paired": data.playfi.paired if data.playfi else None,
             # Saved groups (as the Play-Fi app shows them), from the broadcast.
             "playfi_groups": [g.name for g in pf.groups] if (pf := data.playfi) else [],
@@ -1012,7 +1015,12 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @staticmethod
     def _announce(rt: PlayfairRuntimeData) -> PlayFiState | None:
-        return rt.coordinator.data.playfi if rt.coordinator.data else None
+        """A speaker's live announce, for grouping.
+
+        A speaker that went offline keeps its last announce, which would hold
+        it in its old group forever; past ALIVE_WINDOW it no longer counts.
+        """
+        return rt.coordinator.live_playfi
 
     def _speaker_by_id(self, device_id: str) -> PlayfairRuntimeData | None:
         return next(
@@ -1029,28 +1037,37 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
             "media_player", DOMAIN, rt.device.udn
         )
 
-    @property
-    def group_members(self) -> list[str] | None:
-        """The live group this speaker is in, leader first, from the broadcasts.
+    def _live_group(self) -> list[str]:
+        """The entity ids of the live group this speaker is in, leader first.
 
         A member announces its leader's Play-Fi id in ``<linked>``; the leader
         announces nothing, so its members are collected from their announces.
+        Empty when alone, or when the leader is not a loaded speaker: HA and
+        Music Assistant take the first entry for the leader, so a member must
+        never come first.
         """
-        if self.hass is None or (own_id := playfi.playfi_id(self._rt.device.udn)) is None:
-            return None
+        if (own_id := playfi.playfi_id(self._rt.device.udn)) is None:
+            return []
         pf = self._announce(self._rt)
         leader_id = (pf.linked if pf else None) or own_id
-        speakers = self._loaded_speakers()
         members = [
             rt
-            for rt in speakers
+            for rt in self._loaded_speakers()
             if (p := self._announce(rt)) is not None and p.linked == leader_id
         ]
-        if not members:
+        if not members or (leader := self._speaker_by_id(leader_id)) is None:
             return []
-        leader = self._speaker_by_id(leader_id)
-        entity_ids = [self._entity_id(rt) for rt in [leader, *members] if rt is not None]
-        return [e for e in entity_ids if e]
+        if (leader_entity := self._entity_id(leader)) is None:
+            return []
+        entity_ids = [self._entity_id(rt) for rt in members]
+        return [leader_entity, *(e for e in entity_ids if e)]
+
+    @property
+    def group_members(self) -> list[str] | None:
+        """The live group this speaker is in, leader first, from the broadcasts."""
+        if self.hass is None or playfi.playfi_id(self._rt.device.udn) is None:
+            return None
+        return self._live_group()
 
     async def async_join_players(self, group_members: list[str]) -> None:
         """Link speakers to this one, which leads and must be playing."""

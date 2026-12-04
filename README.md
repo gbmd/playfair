@@ -141,6 +141,10 @@ exposes the following:
 - `airplay_session`: true while an AirPlay sender is connected, even when paused.
 - `playfi_source`: the source the speaker reports in its Play-Fi broadcast, such as `airplay_media`.
 - `spotify_entity`: the Spotify entity being mirrored during Spotify Connect playback.
+- `group_leader`: the media player that leads the live group this speaker is
+  in, on the leader and on every member, or `null` when it is not grouped or the
+  leader is not set up in Home Assistant. `playfi_linked_to` keeps the raw
+  Play-Fi id of the leader a member follows. See [Live groups](#live-groups).
 - `playfi_groups` and `spotify_groups`: the names of the saved speaker groups
   and Spotify groups the speaker holds. See [Groups](#groups).
 - `power_sleep_mode`: the speaker's Power Sleep Timer (`true` or `false`), or
@@ -482,7 +486,13 @@ data:
 
 `media_player.unjoin` on a member takes it out of the group; on the leader it
 unlinks every member. `group_members` lists the group, leader first, on the
-leader and on every member.
+leader and on every member, and `group_leader` names the leader. Several
+groups can play at once, each with its own leader and source.
+
+The group is read from the speakers' broadcasts. A speaker that has sent
+nothing for 30 seconds, for example because it was switched off, drops out of
+its group. If the leader is not set up in Home Assistant, `group_members` is
+empty on its members, so that no member is shown as the leader.
 
 What the leader plays decides whether members can follow:
 

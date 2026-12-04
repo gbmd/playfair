@@ -7,6 +7,7 @@ parser and the create/delete services.
 
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -19,6 +20,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.playfair import playfi
 from custom_components.playfair.const import DOMAIN
+from custom_components.playfair.coordinator import PlayfairCoordinator
 
 from .conftest import CAST_UUID, ENTITY_ID, HOST, UDN
 
@@ -139,6 +141,12 @@ def test_parse_ignores_non_spotify_service_groups() -> None:
 # ---- services ----------------------------------------------------------------
 
 
+class _FakeCoordinator(SimpleNamespace):
+    """Just the data and the live-announce check of a speaker's coordinator."""
+
+    live_playfi = PlayfairCoordinator.live_playfi
+
+
 def _other_entry(
     hass: HomeAssistant,
     groups=(),
@@ -148,8 +156,12 @@ def _other_entry(
     host: str = OTHER_HOST,
     object_id: str = "other",
     linked: str | None = None,
+    playfi_seen: float | None = None,
 ) -> MockConfigEntry:
-    """A further loaded speaker, carrying just what the group services read."""
+    """A further loaded speaker, carrying just what the group services read.
+
+    Its announce arrived just now unless ``playfi_seen`` says otherwise.
+    """
     playfi_state = playfi.PlayFiState(
         device_id=playfi.playfi_id(udn),
         linked=linked,
@@ -159,7 +171,10 @@ def _other_entry(
     runtime = SimpleNamespace(
         speaker=SimpleNamespace(host=host),
         device=SimpleNamespace(udn=udn, name="Other", vendor="LOEWE", model="MR3_GC"),
-        coordinator=SimpleNamespace(data=SimpleNamespace(playfi=playfi_state)),
+        coordinator=_FakeCoordinator(
+            data=SimpleNamespace(playfi=playfi_state),
+            playfi_seen=time.monotonic() if playfi_seen is None else playfi_seen,
+        ),
     )
     entry = MockConfigEntry(domain=DOMAIN, unique_id=udn, data={CONF_HOST: host})
     entry.add_to_hass(hass)
