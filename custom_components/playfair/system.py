@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from .playfi import UNGROUPABLE_SESSIONS, PlayFiGroup, PlayFiState, source_name
+from .playfi import PlayFiGroup, PlayFiState, source_name, ungroupable_source
 
 
 @dataclass(frozen=True)
@@ -29,6 +29,9 @@ class SpeakerView:
     # Its media_player's source, for a session the announce does not name
     # (Chromecast, for example).
     source: str | None = None
+    # The coordinator's AirPlay flag, which tells AirPlay from a line-in share
+    # (both announce <paired> 0.0.0.0).
+    airplay_active: bool = False
 
 
 def _sort_key(speaker: SpeakerView) -> tuple[str, str]:
@@ -43,7 +46,7 @@ def _live_source(speaker: SpeakerView, announce: PlayFiState) -> str | None:
     return (
         source_name(announce.source)
         or speaker.source
-        or UNGROUPABLE_SESSIONS.get(announce.paired or "")
+        or ungroupable_source(announce, airplay_active=speaker.airplay_active)
     )
 
 
@@ -60,7 +63,9 @@ def _live_group(
         "source": _live_source(leader, announce) if announce and leader else None,
         "playing": announce.playing if announce else None,
         "followable": (
-            announce.paired not in UNGROUPABLE_SESSIONS if announce else None
+            ungroupable_source(announce, airplay_active=leader.airplay_active) is None
+            if announce and leader
+            else None
         ),
     }
 

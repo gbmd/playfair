@@ -95,6 +95,34 @@ def test_leader_on_chromecast_cannot_be_followed() -> None:
     assert group["source"] == "Chromecast: Spotify"
 
 
+def test_line_in_share_can_be_followed_airplay_cannot() -> None:
+    """Both announce <paired> 0.0.0.0; AirPlay is told by its source or flag."""
+    share = build_overview(
+        [_speaker("a", A, pstate=1, paired="0.0.0.0"), _speaker("b", B, linked=A)]
+    )
+    (group,) = share["live_groups"]
+    assert group["followable"] is True
+    airplay = build_overview(
+        [
+            _speaker("a", A, pstate=1, paired="0.0.0.0", source="airplay_media",
+                     track="Song"),
+            _speaker("b", B, linked=A),
+        ]
+    )
+    (group,) = airplay["live_groups"]
+    assert group["followable"] is False
+    flagged = build_overview(
+        [
+            SpeakerView(A, "media_player.a",
+                        PlayFiState(device_id=A, pstate=1, paired="0.0.0.0"),
+                        airplay_active=True),
+            _speaker("b", B, linked=A),
+        ]
+    )
+    (group,) = flagged["live_groups"]
+    assert group["followable"] is False
+
+
 def test_member_of_a_leader_that_is_not_loaded() -> None:
     overview = build_overview([_speaker("b", B, linked="aaaaaaaaaaaa")])
     assert overview["live_groups"] == [
