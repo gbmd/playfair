@@ -183,7 +183,7 @@ def test_only_safe_queries_can_be_built() -> None:
 def test_preset_play_command() -> None:
     assert (
         playfi.preset_play_command(3)
-        == "<api><query>66</query><presetindex>3</presetindex></api>"
+        == "<api><query>66</query><presetindexplay><presetindex>3</presetindex></presetindexplay></api>"
     )
     with pytest.raises(ValueError):
         playfi.preset_play_command(0)

@@ -1,0 +1,226 @@
+blueprint:
+  name: Play-Fi volume buttons join and leave a live Play-Fi group
+  description: >-
+    Use a Play-Fi speaker's own volume buttons to move it in and out of a
+    native Play-Fi group, without Music Assistant. Works while the group plays
+    Spotify Connect, a favourite or a Play-Fi app service such as TuneIn.
+
+
+    **Join:** while a Play-Fi speaker leads a playing group, press **volume
+    up** on a speaker that is idle and in no group. It is linked to that
+    leader (`media_player.join`) and, by default, set to the group's volume.
+
+
+    **Leave:** turn a speaker that is a member of a group **all the way down**
+    (volume 0). It leaves (`media_player.unjoin`), and its volume is set back
+    to the leader's, so the next join is not silent. The speaker that leads a
+    group never leaves this way: unjoining the leader would unlink every
+    member. Turned down, it just plays at volume 0.
+
+
+    Only presses on the speaker itself count. Volume changes made by Home
+    Assistant, a script or another automation are ignored, and a speaker that
+    plays something of its own is left alone.
+
+
+    Which group: the leader that plays something members can follow (not
+    Chromecast, not AirPlay), the biggest group first. Pick **Groups to join**
+    to only join groups that hold one of those speakers.
+
+
+    Create one automation per speaker. For a stereo pair, add the other
+    speaker as a partner, in both automations.
+
+
+    Needs the Playfair integration, which reads the volume from the speaker's
+    own broadcast and links speakers with Play-Fi queries 32 and 33. A member
+    takes 10 to 40 seconds to start, and shows idle while it plays; look at
+    the leader for what plays.
+  domain: automation
+  author: gbmd
+  source_url: https://github.com/gbmd/playfair/blob/main/blueprints/automation/playfair/volume_buttons_join_playfi_group.yaml
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    speakers_section:
+      name: Speaker
+      icon: mdi:speaker-multiple
+      input:
+        speaker:
+          name: Speaker (Playfair)
+          description: The speaker's Playfair media player. Its volume follows the speaker's buttons.
+          selector:
+            entity:
+              domain: media_player
+              integration: playfair
+        partners:
+          name: Partners (optional)
+          description: Playfair speakers that always join and leave together with this one, such as the other half of a stereo pair.
+          default: []
+          selector:
+            entity:
+              domain: media_player
+              integration: playfair
+              multiple: true
+        leaders:
+          name: Groups to join (optional)
+          description: Only join a group that holds one of these speakers, as leader or member. Empty joins any playing Play-Fi group.
+          default: []
+          selector:
+            entity:
+              domain: media_player
+              integration: playfair
+              multiple: true
+    settings_section:
+      name: Settings
+      icon: mdi:cog
+      collapsed: true
+      input:
+        enable_join:
+          name: Volume up joins
+          default: true
+          selector:
+            boolean: {}
+        enable_leave:
+          name: All the way down leaves
+          default: true
+          selector:
+            boolean: {}
+        match_volume:
+          name: Take the group's volume when joining
+          description: After joining, set the speaker to the median volume of the group.
+          default: true
+          selector:
+            boolean: {}
+        min_restore:
+          name: Lowest volume after leaving
+          description: After leaving, the speaker is set to the leader's volume, but never below this.
+          default: 5
+          selector:
+            number:
+              min: 1
+              max: 50
+              unit_of_measurement: "%"
+              mode: slider
+        settle:
+          name: Ignore volume 0 right after the music starts
+          description: >-
+            Seconds the leader must have been playing before volume 0 counts.
+            When a stream starts, a speaker near 0 can briefly report 0.
+          default: 10
+          selector:
+            number:
+              min: 0
+              max: 60
+              unit_of_measurement: s
+              mode: slider
+
+mode: single
+max_exceeded: silent
+
+variables:
+  speaker: !input speaker
+  partners: !input partners
+  leaders: !input leaders
+  enable_join: !input enable_join
+  enable_leave: !input enable_leave
+  match_volume: !input match_volume
+  min_restore: !input min_restore
+  settle: !input settle
+
+triggers:
+  - trigger: state
+    entity_id: !input speaker
+    attribute: volume_level
+
+conditions:
+  - alias: A real change from the speaker's own buttons
+    condition: template
+    value_template: >-
+      {{ trigger.from_state.state not in ['unavailable', 'unknown']
+         and trigger.to_state.state not in ['unavailable', 'unknown']
+         and trigger.to_state.context.user_id is none
+         and trigger.to_state.context.parent_id is none }}
+
+actions:
+  - variables:
+      old_level: "{{ trigger.from_state.attributes.volume_level | float(0) }}"
+      new_level: "{{ trigger.to_state.attributes.volume_level | float(-1) }}"
+      my_leader: "{{ state_attr(speaker, 'group_leader') }}"
+      team: "{{ ([speaker] + partners) | unique | list }}"
+  - choose:
+      - alias: Volume up on an idle speaker in no group - join the playing group
+        conditions:
+          - condition: template
+            value_template: >-
+              {{ enable_join
+                 and new_level > old_level
+                 and my_leader is none
+                 and trigger.to_state.state not in ['playing', 'paused', 'buffering'] }}
+        sequence:
+          - alias: The leader to join
+            variables:
+              lead: >-
+                {%- set ns = namespace(best='', score=-1) -%}
+                {%- for p in integration_entities('playfair') | select('match', 'media_player\.')
+                     if p not in team and is_state(p, 'playing') and state_attr(p, 'group_leader') in [none, p] -%}
+                  {%- set src = state_attr(p, 'source') or '' -%}
+                  {%- set grp = ([p] + (state_attr(p, 'group_members') or [])) | unique | list -%}
+                  {%- if not (src.startswith('Chromecast') or src == 'AirPlay')
+                        and (leaders | count == 0 or grp | select('in', leaders) | list | count > 0)
+                        and grp | count > ns.score -%}
+                    {%- set ns.best = p -%}{%- set ns.score = grp | count -%}
+                  {%- endif -%}
+                {%- endfor -%}{{ ns.best }}
+          - condition: template
+            value_template: "{{ lead != '' }}"
+          - variables:
+              joining: >-
+                {{ team | reject('in', state_attr(lead, 'group_members') or [])
+                   | select('is_state_attr', 'group_leader', none) | list }}
+              levels: >-
+                {{ ([lead] + (state_attr(lead, 'group_members') or [])) | unique
+                   | map('state_attr', 'volume_level') | reject('none') | select('gt', 0) | list }}
+          - action: media_player.join
+            target:
+              entity_id: "{{ lead }}"
+            data:
+              group_members: "{{ joining }}"
+          - alias: Take the group's volume
+            if:
+              - condition: template
+                value_template: "{{ match_volume and levels | count > 0 }}"
+            then:
+              - action: media_player.volume_set
+                continue_on_error: true
+                target:
+                  entity_id: "{{ joining }}"
+                data:
+                  volume_level: "{{ levels | median | round(2) }}"
+      - alias: All the way down while a member of a group - leave
+        conditions:
+          - condition: template
+            value_template: >-
+              {{ enable_leave
+                 and trigger.to_state.attributes.volume_level is number
+                 and new_level <= 0
+                 and old_level > 0
+                 and my_leader is not none
+                 and my_leader != speaker
+                 and is_state(my_leader, 'playing')
+                 and (now() - states[my_leader].last_changed).total_seconds() >= settle }}
+        sequence:
+          - variables:
+              leaving: "{{ team | select('is_state_attr', 'group_leader', my_leader) | list }}"
+              restore: "{{ [state_attr(my_leader, 'volume_level') | float(0.2), min_restore / 100] | max }}"
+          - action: media_player.unjoin
+            continue_on_error: true
+            target:
+              entity_id: "{{ leaving }}"
+          - alias: Volume back to the leader's, so the next join is audible
+            action: media_player.volume_set
+            continue_on_error: true
+            target:
+              entity_id: "{{ leaving }}"
+            data:
+              volume_level: "{{ restore }}"
