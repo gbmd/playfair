@@ -60,6 +60,9 @@
       },
       "autopower": {
         "name": "Auto power"
+      },
+      "groups": {
+        "name": "Groups"
       }
     },
     "binary_sensor": {

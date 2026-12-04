@@ -1,9 +1,13 @@
-"""Firmware, Play-Fi settings and preset sensors for a Play-Fi speaker."""
+"""Firmware, Play-Fi settings and preset sensors for a Play-Fi speaker.
+
+Also the one system-wide groups sensor, which no single speaker owns.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -11,15 +15,26 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorEntityDescription,
 )
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EntityCategory
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util.hass_dict import HassKey
 
 from .const import DOMAIN
-from .coordinator import PlayfairConfigEntry, PlayfairCoordinator, PlayfairState
-from .playfi import SESSION_STATES, PlayFiInfo
+from .coordinator import (
+    ALIVE_WINDOW,
+    PlayfairConfigEntry,
+    PlayfairCoordinator,
+    PlayfairRuntimeData,
+    PlayfairState,
+)
+from .playfi import SESSION_STATES, PlayFiInfo, playfi_id
+from .system import SpeakerView, build_overview
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -119,6 +134,9 @@ async def async_setup_entry(
 ) -> None:
     """Set up the sensors."""
     async_add_entities(PlayfairSensor(entry, desc) for desc in SENSORS)
+    if (system := hass.data.get(SYSTEM)) is None:
+        system = hass.data[SYSTEM] = SystemGroups(hass)
+    system.async_add_speaker(entry, async_add_entities)
 
 
 class PlayfairSensor(CoordinatorEntity[PlayfairCoordinator], SensorEntity):
@@ -153,3 +171,142 @@ class PlayfairSensor(CoordinatorEntity[PlayfairCoordinator], SensorEntity):
         if self.entity_description.attrs_fn is None:
             return None
         return self.entity_description.attrs_fn(self.coordinator.data)
+
+
+# ---- the system-wide groups sensor -------------------------------------------
+
+SYSTEM: HassKey[SystemGroups] = HassKey(f"{DOMAIN}_system")
+SYSTEM_DEVICE = "system"
+# A speaker that goes quiet changes no coordinator data, so the overview is
+# also refreshed on a timer to move it to ``offline``.
+SYSTEM_REFRESH = timedelta(seconds=ALIVE_WINDOW / 3)
+
+
+class SystemGroups:
+    """Keeps one groups sensor alive while any speaker is loaded.
+
+    Every speaker is its own config entry, and an entity has to belong to one
+    of them. The sensor is added by the first speaker to set up; when that
+    speaker unloads (a reload, or it is removed), the sensor is added again
+    from another loaded speaker under the same unique ID, so the registry
+    entry, entity ID and history carry over. It goes away with the last one.
+    """
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self.hass = hass
+        # Entry id -> the sensor platform's add callback, and the unsubscribe
+        # from its coordinator.
+        self._adders: dict[str, AddConfigEntryEntitiesCallback] = {}
+        self._unsubs: dict[str, Callable[[], None]] = {}
+        self.owner: str | None = None
+        self.sensor: PlayfairGroupsSensor | None = None
+
+    @callback
+    def async_add_speaker(
+        self, entry: PlayfairConfigEntry, add_entities: AddConfigEntryEntitiesCallback
+    ) -> None:
+        entry_id = entry.entry_id
+        self._adders[entry_id] = add_entities
+        self._unsubs[entry_id] = entry.runtime_data.coordinator.async_add_listener(
+            self.async_update
+        )
+        entry.async_on_unload(lambda: self._async_remove_speaker(entry_id))
+        if self.owner is None:
+            self._async_create(entry_id)
+        else:
+            self.async_update()
+
+    @callback
+    def _async_create(self, entry_id: str) -> None:
+        self.owner = entry_id
+        self.sensor = PlayfairGroupsSensor()
+        self._adders[entry_id]([self.sensor])
+
+    @callback
+    def _async_remove_speaker(self, entry_id: str) -> None:
+        """Runs after the entry's platforms unloaded, its sensor with them."""
+        self._adders.pop(entry_id, None)
+        if (unsub := self._unsubs.pop(entry_id, None)) is not None:
+            unsub()
+        if self.owner != entry_id:
+            self.async_update()
+            return
+        self.owner = self.sensor = None
+        if self._adders and not self.hass.is_stopping:
+            self._async_create(next(iter(self._adders)))
+
+    @callback
+    def async_update(self) -> None:
+        if self.sensor is not None and self.sensor.added:
+            self.sensor.async_refresh()
+
+
+def _speaker_view(hass: HomeAssistant, rt: PlayfairRuntimeData) -> SpeakerView:
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "media_player", DOMAIN, rt.device.udn
+    )
+    state = hass.states.get(entity_id) if entity_id else None
+    return SpeakerView(
+        playfi_id=playfi_id(rt.device.udn),
+        entity_id=entity_id,
+        announce=rt.coordinator.live_playfi,
+        source=state.attributes.get("source") if state else None,
+        airplay_active=bool(getattr(rt.coordinator.data, "airplay_active", False)),
+    )
+
+
+def _speakers(hass: HomeAssistant) -> list[PlayfairRuntimeData]:
+    """Every speaker that is loaded, or setting up with its data in place."""
+    return [
+        entry.runtime_data
+        for entry in hass.config_entries.async_entries(DOMAIN)
+        if entry.state in (ConfigEntryState.LOADED, ConfigEntryState.SETUP_IN_PROGRESS)
+        and getattr(entry, "runtime_data", None) is not None
+    ]
+
+
+class PlayfairGroupsSensor(SensorEntity):
+    """The number of live groups, with every group of the system as attributes."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "groups"
+    _attr_unique_id = f"{DOMAIN}_groups"
+    _attr_should_poll = False
+    _attr_device_info = DeviceInfo(
+        identifiers={(DOMAIN, SYSTEM_DEVICE)},
+        name="Playfair",
+        entry_type=DeviceEntryType.SERVICE,
+    )
+
+    _added = False
+
+    async def async_added_to_hass(self) -> None:
+        self._update_overview()
+        self._added = True
+        self.async_on_remove(
+            async_track_time_interval(self.hass, self._async_tick, SYSTEM_REFRESH)
+        )
+
+    async def async_will_remove_from_hass(self) -> None:
+        self._added = False
+
+    @property
+    def added(self) -> bool:
+        return self._added
+
+    @callback
+    def _async_tick(self, _now: datetime) -> None:
+        self.async_refresh()
+
+    def _update_overview(self) -> None:
+        overview = build_overview(
+            _speaker_view(self.hass, rt) for rt in _speakers(self.hass)
+        )
+        self._attr_native_value = len(overview["live_groups"])
+        self._attr_extra_state_attributes = overview
+
+    @callback
+    def async_refresh(self) -> None:
+        """Rebuild the overview; Home Assistant skips the write if unchanged."""
+        self._update_overview()
+        self.async_write_ha_state()

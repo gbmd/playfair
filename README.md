@@ -152,6 +152,8 @@ exposes the following:
   Play-Fi id of the leader a member follows. See [Live groups](#live-groups).
 - `playfi_groups` and `spotify_groups`: the names of the saved speaker groups
   and Spotify groups the speaker holds. See [Groups](#groups).
+  [`sensor.playfair_groups`](#system-overview) shows every group of all
+  speakers together.
 - `power_sleep_mode`: the speaker's Power Sleep Timer (`true` or `false`), or
   `null` on a speaker without one. It was `null` on every model tested so far.
 - `upnp_transport_state`, `cast_app_id` and `cast_connected`: these help with troubleshooting.
@@ -579,6 +581,90 @@ group. Things to know:
 - Music Assistant can take the speakers over while you try groups out (for
   example a Music Assistant sync group, or automations that start music). Stop
   it and pause those automations while testing.
+
+### System overview
+
+Each speaker only shows its own side of a group. `sensor.playfair_groups`
+shows the whole Play-Fi system in one place: its state is the number of live
+groups, and its attributes list every group, however many play at once (say
+one speaker leading a Spotify group and another leading TuneIn from the
+Play-Fi app, each with its own members).
+
+- `live_groups`: one entry per live group, with
+  - `leader`: the leader's media player, or `null` if that speaker is not set
+    up in Home Assistant (then only `leader_playfi_id` is known);
+  - `leader_playfi_id`: the leader's Play-Fi id;
+  - `members`: the members' media players, without the leader;
+  - `source`: what the leader plays, such as `Spotify Connect` or `TuneIn`;
+  - `playing`: whether the leader is playing;
+  - `followable`: `false` while the leader plays Chromecast or AirPlay, which
+    the members cannot follow (see [Live groups](#live-groups)).
+
+  `source`, `playing` and `followable` are `null` while the leader is not set
+  up here or offline.
+- `ungrouped`: speakers that are on and in no live group.
+- `saved_speaker_groups` and `spotify_groups`: the saved groups, each listed
+  once with its `name`, `leader` (and `leader_playfi_id`) and `members`. For a
+  speaker group the members are the speakers that hold a copy; a Spotify
+  group lists its members itself, and `member_playfi_ids` also has those that
+  are not set up here. Unlike `live_groups`, these member lists include the
+  leader.
+- `offline`: speakers that have not broadcast for 30 seconds. What they
+  last reported is left out of everything above.
+
+The sensor belongs to the integration rather than to one speaker: it sits on a
+**Playfair** service device, stays while any speaker is loaded, and keeps its
+entity ID when speakers are reloaded or removed.
+
+A Markdown card that lists every group:
+
+```yaml
+type: markdown
+title: Play-Fi groups
+content: >-
+  {% set s = 'sensor.playfair_groups' %}
+  {% for g in state_attr(s, 'live_groups') or [] %}
+  **{{ state_attr(g.leader, 'friendly_name') if g.leader else g.leader_playfi_id }}**
+  ({{ g.source or 'unknown' }}{{ ', paused' if g.playing == false }}{{
+  ', members cannot follow' if g.followable == false }}):
+  {{ g.members | map('state_attr', 'friendly_name') | join(', ') }}
+
+  {% else %}
+  No live groups.
+
+  {% endfor %}
+  {% set alone = state_attr(s, 'ungrouped') or [] %}
+  {% if alone %}On their own: {{ alone | map('state_attr', 'friendly_name') | join(', ') }}
+  {% endif %}
+
+  Saved: {{ (state_attr(s, 'saved_speaker_groups') or []) | map(attribute='name') | join(', ') or 'none' }}
+  · Spotify: {{ (state_attr(s, 'spotify_groups') or []) | map(attribute='name') | join(', ') or 'none' }}
+```
+
+An automation that tells you when a speaker joins a group whose leader plays
+something the members cannot follow:
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: sensor.playfair_groups
+    attribute: live_groups
+conditions:
+  - condition: template
+    value_template: >-
+      {{ trigger.to_state.attributes.live_groups
+         | selectattr('followable', 'false') | list | count > 0 }}
+actions:
+  - action: persistent_notification.create
+    data:
+      title: Play-Fi group stays silent
+      message: >-
+        {% for g in trigger.to_state.attributes.live_groups
+           | selectattr('followable', 'false') %}
+        {{ g.leader or g.leader_playfi_id }} plays {{ g.source }}, which
+        {{ g.members | join(', ') }} cannot follow.
+        {% endfor %}
+```
 
 ## Limitations
 

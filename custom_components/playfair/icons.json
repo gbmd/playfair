@@ -1,0 +1,9 @@
+{
+  "entity": {
+    "sensor": {
+      "groups": {
+        "default": "mdi:speaker-multiple"
+      }
+    }
+  }
+}
