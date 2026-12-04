@@ -616,7 +616,7 @@ The sensor belongs to the integration rather than to one speaker: it sits on a
 **Playfair** service device, stays while any speaker is loaded, and keeps its
 entity ID when speakers are reloaded or removed.
 
-Tested with seven speakers (Loewe klang mr1, mr3, mr5 and a Philips TAW6505),
+Tested with seven speakers (Loewe klang and a Philips TAW6505),
 including a live Spotify group of a Loewe leader with a Loewe and a Philips
 member.
 
