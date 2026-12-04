@@ -174,7 +174,8 @@ def test_reply_result() -> None:
 
 def test_only_safe_queries_can_be_built() -> None:
     assert playfi.query_command(playfi.QUERY_STATUS) == "<api><query>1</query></api>"
-    for dangerous in (22, 24, 28, 41, 57, 69, 76, 83):
+    # 22 (close zone) is allowed on purpose: only the close_zone action sends it.
+    for dangerous in (24, 28, 41, 57, 69, 76, 83):
         with pytest.raises(ValueError):
             playfi.query_command(dangerous)
 

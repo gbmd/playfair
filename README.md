@@ -92,7 +92,7 @@ master volume, with UPnP as fallback. See [AirPlay](#airplay) and
 | Play media, TTS and the media browser | Cast default media receiver, with DLNA push as fallback |
 | Auto discovery | SSDP. The speaker announces itself as a Phorus MediaRenderer |
 | Presets (favourites) | The presets stored on the speaker's buttons, as sources, in the media browser, as a sensor and in a dashboard card. Read and played over Play-Fi |
-| Multiroom groups | Join and unjoin speakers live with `media_player.join` and `unjoin`, and save Play-Fi speaker groups and Spotify groups. See [Groups](#groups) |
+| Multiroom groups | Join and unjoin speakers live with `media_player.join` and `unjoin`, save Play-Fi speaker groups and Spotify groups, create stereo pairs and close a zone. See [Groups](#groups) |
 | Play-Fi settings | Session state (available, paired, linked, updating), Chromecast built-in enabled, and (disabled by default) headphone/line input and crossover |
 | Firmware version sensors | Play-Fi firmware and (optional) Chromecast firmware, read from the speaker |
 | Firmware update available | Chromecast built-in update flag from the device's setup info |
@@ -664,6 +664,51 @@ actions:
         {{ g.leader or g.leader_playfi_id }} plays {{ g.source }}, which
         {{ g.members | join(', ') }} cannot follow.
         {% endfor %}
+```
+
+### Stereo pairs
+
+Two speakers can be paired into one stereo pair, as in the Play-Fi app. Target
+the speaker that should play the **left** channel, and name the right one and
+the room:
+
+```yaml
+action: playfair.create_stereo_pair
+target:
+  entity_id: media_player.living_room_left   # plays the left channel
+data:
+  right: media_player.living_room_right
+  name: Living room
+```
+
+Removing the pair takes the same target and fields:
+
+```yaml
+action: playfair.remove_stereo_pair
+target:
+  entity_id: media_player.living_room_left
+data:
+  right: media_player.living_room_right
+  name: Living room
+```
+
+Both speakers are told about the pair. If the right speaker refuses, the left
+one is taken out of the pair again and the action fails. The room name cannot
+contain `$`.
+
+The commands are the ones the Play-Fi app sends to pair two Loewe mr3
+(captured); the action itself and other models are not tested on hardware yet.
+
+### Close zone
+
+`playfair.close_zone` does what **Close zone** does in the Play-Fi app: the
+speaker stops playing and ends its session, its live group is dissolved, and
+the speakers go idle. It can target several speakers at once.
+
+```yaml
+action: playfair.close_zone
+target:
+  entity_id: media_player.living_room
 ```
 
 ## Limitations

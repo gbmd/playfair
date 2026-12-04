@@ -62,11 +62,14 @@ from .playfi import (
 )
 from .playfi_client import (
     PlayFiError,
+    async_add_stereo_pair,
+    async_close_zone,
     async_debug_command,
     async_get_session_state,
     async_play_preset,
     async_remote_link,
     async_remote_unlink,
+    async_remove_stereo_pair,
     async_save_preset,
     async_send_group,
     async_send_transport,
@@ -134,6 +137,9 @@ SERVICE_PLAYFI_DEBUG = "playfi_debug"
 SERVICE_SAVE_PRESET = "save_preset"
 SERVICE_CREATE_GROUP = "create_group"
 SERVICE_DELETE_GROUP = "delete_group"
+SERVICE_CREATE_STEREO_PAIR = "create_stereo_pair"
+SERVICE_REMOVE_STEREO_PAIR = "remove_stereo_pair"
+SERVICE_CLOSE_ZONE = "close_zone"
 ATTR_MEDIA = "media"
 ATTR_NAME = "name"
 ATTR_SLOT = "slot"
@@ -145,6 +151,7 @@ ATTR_TARGETS = "targets"
 ATTR_DOCUMENT = "document"
 ATTR_MEMBERS = "members"
 ATTR_SPOTIFY = "spotify"
+ATTR_RIGHT = "right"
 
 BASE_FEATURES = (
     MediaPlayerEntityFeature.VOLUME_SET
@@ -225,6 +232,19 @@ async def async_setup_entry(
             vol.Optional(ATTR_SPOTIFY, default=False): cv.boolean,
         },
         "async_delete_group",
+    )
+    stereo_pair_schema = {
+        vol.Required(ATTR_NAME): vol.All(cv.string, vol.Strip, vol.Length(min=1)),
+        vol.Required(ATTR_RIGHT): cv.entity_id,
+    }
+    platform.async_register_entity_service(
+        SERVICE_CREATE_STEREO_PAIR, stereo_pair_schema, "async_create_stereo_pair"
+    )
+    platform.async_register_entity_service(
+        SERVICE_REMOVE_STEREO_PAIR, stereo_pair_schema, "async_remove_stereo_pair"
+    )
+    platform.async_register_entity_service(
+        SERVICE_CLOSE_ZONE, None, "async_close_zone"
     )
     platform.async_register_entity_service(
         SERVICE_PLAYFI_DEBUG,
@@ -1275,6 +1295,83 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
                     playfi.QUERY_GROUP_DELETE, device_id, name
                 )
             await self._send_group(rt, document, spotify)
+
+    def _stereo_pair(
+        self, name: str, right: str
+    ) -> tuple[list[tuple[PlayfairRuntimeData, str]], str, str]:
+        """Check a stereo pair's speakers and name.
+
+        Returns each speaker with its channel (left first) and both Play-Fi ids.
+        """
+        if "$" in name:
+            raise ServiceValidationError("A room name cannot contain '$'")
+        if len(name) > playfi.MAX_NAME_LENGTH:
+            raise ServiceValidationError(
+                f"Room names can have at most {playfi.MAX_NAME_LENGTH} characters"
+            )
+        right_rt = self._speaker_runtime(right)
+        if right_rt is self._rt:
+            raise ServiceValidationError(
+                "A stereo pair needs two speakers: pick another speaker as right"
+            )
+        left_id, right_id = self._group_id(self._rt), self._group_id(right_rt)
+        return [(self._rt, "l"), (right_rt, "r")], left_id, right_id
+
+    async def async_create_stereo_pair(self, name: str, right: str) -> None:
+        """Pair this speaker (left) with another (right), as the Play-Fi app does.
+
+        Query 13 goes to both speakers. If the right speaker refuses, the
+        left one is taken out of the pair again.
+        """
+        speakers, left_id, right_id = self._stereo_pair(name, right)
+        done: list[tuple[PlayfairRuntimeData, str]] = []
+        for rt, channel in speakers:
+            try:
+                await async_add_stereo_pair(
+                    rt.speaker.host, name, left_id, right_id, channel
+                )
+            except PlayFiError as err:
+                message = f"{rt.device.name} refused the stereo pair: {err}"
+                for paired, paired_channel in done:
+                    try:
+                        await async_remove_stereo_pair(
+                            paired.speaker.host, name, left_id, right_id, paired_channel
+                        )
+                    except PlayFiError as undo_err:
+                        message += (
+                            f"; undoing it on {paired.device.name} failed too "
+                            f"({undo_err}), remove the pair in the Play-Fi app"
+                        )
+                raise HomeAssistantError(message) from err
+            done.append((rt, channel))
+
+    async def async_remove_stereo_pair(self, name: str, right: str) -> None:
+        """Split a stereo pair: query 14 to both speakers.
+
+        Both are tried even if one fails, so a half-removed pair is cleaned up.
+        """
+        speakers, left_id, right_id = self._stereo_pair(name, right)
+        errors: list[str] = []
+        for rt, channel in speakers:
+            try:
+                await async_remove_stereo_pair(
+                    rt.speaker.host, name, left_id, right_id, channel
+                )
+            except PlayFiError as err:
+                errors.append(f"{rt.device.name}: {err}")
+        if errors:
+            raise HomeAssistantError(
+                "Removing the stereo pair failed on " + "; ".join(errors)
+            )
+
+    @_command
+    async def async_close_zone(self) -> None:
+        """Close the speaker's zone, as the Play-Fi app does (query 22).
+
+        The speaker ends its session, its live group is dissolved and the
+        speakers go idle.
+        """
+        await async_close_zone(self._rt.speaker.host)
 
     @staticmethod
     async def _send_group(rt: PlayfairRuntimeData, document: str, spotify: bool) -> None:
