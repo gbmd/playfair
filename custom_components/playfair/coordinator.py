@@ -486,3 +486,10 @@ class PlayfairCoordinator(DataUpdateCoordinator[PlayfairState]):
             # would also mark the speaker reachable on a frame anyone can forge.
             self.data = replace(self.data, playfi=state)
             self.async_update_listeners()
+
+    @property
+    def live_playfi(self) -> PlayFiState | None:
+        """The last Play-Fi announce, or None once the speaker has gone quiet."""
+        if self.data is None or time.monotonic() - self.playfi_seen >= ALIVE_WINDOW:
+            return None
+        return self.data.playfi
