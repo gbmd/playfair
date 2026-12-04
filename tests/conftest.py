@@ -58,7 +58,16 @@ def skip_frontend_dependencies(hass):
 class FakeSpeaker:
     """Serves recorded responses from a real klang mr3 and records SOAP calls."""
 
-    def __init__(self, mock: AiohttpClientMocker, port: int = 49152) -> None:
+    def __init__(
+        self,
+        mock: AiohttpClientMocker,
+        port: int = 49152,
+        *,
+        host: str = HOST,
+        udn: str = UDN,
+        name: str = "Loewe klang mr3",
+        mac: str = "60:B6:06:00:00:01",
+    ) -> None:
         self.calls: list[tuple[str, str]] = []
         self.responses: dict[str, str] = {
             name: fixture(f"{name}.xml")
@@ -74,17 +83,22 @@ class FakeSpeaker:
         }
         self.down = False
         # The mocker ignores ports unless the URL is a pattern.
-        mock.get(at_port(port, "/description.xml"), text=fixture("description.xml"))
+        description = (
+            fixture("description.xml")
+            .replace(UDN, udn)
+            .replace("<friendlyName>Loewe klang mr3<", f"<friendlyName>{name}<")
+        )
+        mock.get(at_port(port, "/description.xml", host), text=description)
         # Nothing on the other ports a moved renderer is looked for on.
         for other in UPNP_PORT_RANGE:
             if other != port:
-                mock.get(at_port(other, "/description.xml"), status=404)
+                mock.get(at_port(other, "/description.xml", host), status=404)
         mock.get(
-            f"http://{HOST}:8008/setup/eureka_info",
+            f"http://{host}:8008/setup/eureka_info",
             json={
                 "ssdp_udn": CAST_UUID,
-                "mac_address": "60:B6:06:00:00:01",
-                "name": "Loewe klang mr3",
+                "mac_address": mac,
+                "name": name,
                 "cast_build_revision": "1.56.310669",
                 "build_version": "310669",
                 "has_update": False,
@@ -94,9 +108,11 @@ class FakeSpeaker:
         # What the AirPlay /info plist reports as brand and model.
         self.airplay_manufacturer = "LOEWE"
         self.airplay_model = "MR3_GC"
-        mock.get(f"http://{HOST}:7000/info", side_effect=self._airplay_info)
+        mock.get(f"http://{host}:7000/info", side_effect=self._airplay_info)
         for path in ("AVTransport1", "RenderingControl1"):
-            mock.post(at_port(port, f"/upnp/control/{path}"), side_effect=self._handle)
+            mock.post(
+                at_port(port, f"/upnp/control/{path}", host), side_effect=self._handle
+            )
 
     async def _handle(
         self, method: str, url: Any, data: Any
@@ -187,11 +203,14 @@ class FakePlayFiListener:
     """Stand-in for the UDP listener; lets tests push announce states."""
 
     instance: FakePlayFiListener | None = None
+    # The latest listener of each host, for tests with several speakers.
+    by_host: dict[str, FakePlayFiListener] = {}
 
     def __init__(self, host: str, on_state: Callable[[PlayFiState], None]) -> None:
         self.on_state = on_state
         self.closed = False
         FakePlayFiListener.instance = self
+        FakePlayFiListener.by_host[host] = self
 
     def close(self) -> None:
         self.closed = True
@@ -204,6 +223,7 @@ class FakePlayFiListener:
 def playfi_listener():
     """Patch the Play-Fi listener so setup never touches a real socket."""
     FakePlayFiListener.instance = None
+    FakePlayFiListener.by_host = {}
 
     async def _create(host, on_state, *, device_id=None):
         return FakePlayFiListener(host, on_state)
