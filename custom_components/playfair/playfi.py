@@ -114,15 +114,17 @@ PLAYFI_SPOTIFY = "spotify_media"
 PLAYFI_SOURCE_NAMES = {PLAYFI_AIRPLAY: "AirPlay", PLAYFI_SPOTIFY: "Spotify Connect"}
 # ``<msource>`` values that mean the speaker is not playing anything.
 _IDLE_SOURCES = {"", "none", "idle"}
+# What the speaker plays from its line-in (AUX) input.
+LINE_IN = "Line in"
 # Spellings the generic ``foo_bar_media`` -> "Foo Bar" rule would get wrong.
 # The values are what the speakers report, so services not listed here still
 # get a readable name.
 _SERVICE_NAMES = {
     "amazon": "Amazon Music",
     "amazonmusic": "Amazon Music",
-    "aux": "Line in",
-    "linein": "Line in",
-    "line_in": "Line in",
+    "aux": LINE_IN,
+    "linein": LINE_IN,
+    "line_in": LINE_IN,
     "bluetooth": "Bluetooth",
     "deezer": "Deezer",
     "iheart": "iHeartRadio",
@@ -849,6 +851,44 @@ UNGROUPABLE_SESSIONS = {
     "11.22.33.44": "Chromecast",
     "0.0.0.0": "AirPlay",
 }
+# <paired> of an AirPlay session, and also of a line-in share.
+PAIRED_AIRPLAY_OR_LINE_IN = "0.0.0.0"
+
+
+def is_line_in_share(state: PlayFiState, *, airplay_active: bool = False) -> bool:
+    """Whether the speaker shares its line-in, started from the Play-Fi app.
+
+    Seen on hardware (a Loewe mr3 sharing its AUX input to a Philips TAW6505,
+    which played along): the leader announces ``<paired>`` 0.0.0.0 like an
+    AirPlay session, but sends only status frames, with no ``<metadata>``,
+    while it plays. An AirPlay session announces ``airplay_media`` with its
+    track, and the speaker reports it on its AirPlay endpoint
+    (``airplay_active``), which rules out the occasional status frame that an
+    AirPlay session sends without its metadata too.
+
+    Pass the state the coordinator keeps, not every frame: it holds on to the
+    last full AirPlay announce through such a frame.
+    """
+    return (
+        state.paired == PAIRED_AIRPLAY_OR_LINE_IN
+        and state.pstate in (PSTATE_PLAYING, PSTATE_PAUSED)
+        and state.source != PLAYFI_AIRPLAY
+        and not state.has_metadata
+        and not airplay_active
+    )
+
+
+def ungroupable_source(
+    state: PlayFiState | None, *, airplay_active: bool = False
+) -> str | None:
+    """What a leader plays that linked members cannot follow, or None.
+
+    A line-in share is followed (verified on hardware), although its
+    ``<paired>`` reads like AirPlay.
+    """
+    if state is None or is_line_in_share(state, airplay_active=airplay_active):
+        return None
+    return UNGROUPABLE_SESSIONS.get(state.paired or "")
 
 
 def remote_link_command(device_id: str) -> str:

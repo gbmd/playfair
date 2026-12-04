@@ -778,3 +778,86 @@ async def test_volume_falls_back_to_cast_without_a_broadcast(
     cast.instance.push(volume=0.4, muted=False)
     await hass.async_block_till_done()
     assert hass.states.get(ENTITY_ID).attributes[ATTR_MEDIA_VOLUME_LEVEL] == 0.4
+
+
+def _line_in_share(pstate: int = playfi.PSTATE_PLAYING) -> PlayFiState:
+    """A status frame like the one a speaker sharing its line-in sends.
+
+    Seen on hardware from the Play-Fi app's line-in share: no <metadata>,
+    so no source or track, and <paired> 0.0.0.0 as with AirPlay.
+    """
+    return PlayFiState(
+        device_id="60b606000001", ip_address=HOST, pstate=pstate, paired="0.0.0.0"
+    )
+
+
+async def test_line_in_share_shows_as_playing(hass: HomeAssistant, setup) -> None:
+    FakePlayFiListener.instance.push(_line_in_share())
+    await hass.async_block_till_done()
+    state = hass.states.get(ENTITY_ID)
+    assert state.state == STATE_PLAYING
+    assert state.attributes[ATTR_INPUT_SOURCE] == "Line in"
+    assert state.attributes[ATTR_MEDIA_TITLE] == "Line in"
+    features = state.attributes["supported_features"]
+    # The speaker advertises no transport controls for it.
+    assert features & MediaPlayerEntityFeature.VOLUME_SET
+    assert not features & MediaPlayerEntityFeature.PAUSE
+    assert not features & MediaPlayerEntityFeature.NEXT_TRACK
+
+    FakePlayFiListener.instance.push(_line_in_share(playfi.PSTATE_PAUSED))
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY_ID).state == STATE_PAUSED
+
+    FakePlayFiListener.instance.push(_line_in_share(0))
+    await hass.async_block_till_done()
+    state = hass.states.get(ENTITY_ID)
+    assert state.state == STATE_IDLE
+    assert state.attributes.get(ATTR_INPUT_SOURCE) != "Line in"
+
+
+async def test_upnp_session_beats_a_line_in_share(
+    hass: HomeAssistant, speaker, setup
+) -> None:
+    FakePlayFiListener.instance.push(_line_in_share())
+    speaker.set_playing()
+    await _poll(hass)
+    assert hass.states.get(ENTITY_ID).attributes[ATTR_INPUT_SOURCE] != "Line in"
+
+
+def _airplay_announce() -> PlayFiState:
+    return PlayFiState(
+        device_id="60b606000001",
+        ip_address=HOST,
+        source="airplay_media",
+        pstate=playfi.PSTATE_PLAYING,
+        paired="0.0.0.0",
+        artist="Test Artist",
+        track="Test Track",
+        metadata_reported=True,
+    )
+
+
+async def test_airplay_status_frame_is_not_a_line_in_share(
+    hass: HomeAssistant, speaker, setup
+) -> None:
+    """An AirPlay session's status frame without <metadata> reads like a
+    line-in share; within the grace the coordinator keeps the full announce."""
+    listener = FakePlayFiListener.instance
+    listener.push(_airplay_announce())
+    listener.push(_line_in_share())
+    await hass.async_block_till_done()
+    coordinator = setup.runtime_data.coordinator
+    assert coordinator.data.playfi.source == "airplay_media"
+    assert not playfi.is_line_in_share(coordinator.data.playfi)
+    # Before the AirPlay endpoint has been polled, too.
+    assert hass.states.get(ENTITY_ID).attributes.get(ATTR_INPUT_SOURCE) != "Line in"
+
+    # Past the grace the frame is kept, and the AirPlay endpoint decides.
+    speaker.airplay_flags = 0xC04
+    coordinator._playfi_metadata_seen -= 60
+    listener.push(_line_in_share())
+    await _poll(hass)
+    assert coordinator.data.playfi.source is None
+    state = hass.states.get(ENTITY_ID)
+    assert state.state == STATE_ON
+    assert state.attributes[ATTR_INPUT_SOURCE] == "AirPlay"

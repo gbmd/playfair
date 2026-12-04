@@ -76,6 +76,11 @@ only a station show the station as the title.
 
 ⁵ Only the controls the speaker marks as available for that service.
 
+A speaker whose line-in (AUX) input is shared from the Play-Fi app shows as
+playing, with source and title `Line in`. The speaker announces no track
+data or transport controls for it, so there is nothing else to show or
+control; volume still works.
+
 Volume and mute work the same for every source: they use the Cast receiver's
 master volume, with UPnP as fallback. See [AirPlay](#airplay) and
 [Spotify Connect](#spotify-connect) for how those two work and what they need.
@@ -501,6 +506,7 @@ What the leader plays decides whether members can follow:
 | Spotify Connect | Yes |
 | A favourite (preset button, or `play_media` with a preset) | Yes |
 | A service started in the Play-Fi app (tested with TuneIn) | Yes |
+| Line in (shared by the Play-Fi app) | Yes |
 | Chromecast: `play_media` URLs, TTS, Music Assistant | No |
 | AirPlay | No |
 
@@ -516,6 +522,8 @@ Music Assistant's own groups for those.
   ends the group.
 - A Play-Fi app service such as TuneIn runs from the phone with the Play-Fi
   app, so Home Assistant cannot start one by itself; only join speakers to it.
+  The same goes for sharing a speaker's line-in (AUX) input: start it in the
+  Play-Fi app, then join speakers to that one.
 - A speaker that is a member cannot lead; join to its leader instead.
 
 ### Saved groups

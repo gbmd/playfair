@@ -353,8 +353,9 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
         The speaker broadcasts the metadata and transport state of AirPlay and
         Spotify Connect sessions, and of other services it streams, over
         Play-Fi. This returns that state while such a session is the active
-        one: AirPlay while a sender holds a session, others when no Cast, UPnP,
-        AirPlay or Home Assistant Spotify session is active. None otherwise.
+        one: AirPlay while a sender holds a session, others (a line-in share
+        too) when no Cast, UPnP, AirPlay or Home Assistant Spotify session is
+        active. None otherwise.
         """
         state = self.coordinator.data.playfi
         if state is None:
@@ -378,7 +379,20 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
         # or to be playing.
         if playfi.source_name(state.source) and (state.has_metadata or state.playing):
             return state
+        # A line-in share started from the Play-Fi app: no source, no track.
+        # The AirPlay check above keeps an AirPlay session out of it.
+        if playfi.is_line_in_share(state):
+            return state
         return None
+
+    @property
+    def _playfi_source(self) -> str | None:
+        """The display name of the Play-Fi session's source, if any."""
+        if (pf := self._playfi) is None:
+            return None
+        if playfi.is_line_in_share(pf):
+            return playfi.LINE_IN
+        return playfi.source_name(pf.source)
 
     @property
     def _presets(self) -> list[Preset]:
@@ -532,8 +546,8 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
             )
         if self._spotify is not None:
             return "Spotify Connect"
-        if (pf := self._playfi) is not None:
-            return playfi.source_name(pf.source)
+        if self._playfi is not None:
+            return self._playfi_source
         if self._airplay_active:
             return "AirPlay"
         if self.state == MediaPlayerState.IDLE:
@@ -574,7 +588,10 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
         if self._cast_active:
             return data.cast.title
         if (pf := self._playfi) is not None:
-            # Radio streams may report only the station.
+            # Radio streams may report only the station; a line-in share
+            # reports nothing but where it plays from.
+            if playfi.is_line_in_share(pf):
+                return playfi.LINE_IN
             return pf.track or pf.station
         return self._track.title
 
@@ -1077,7 +1094,9 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
                 f"{self._rt.device.name} is itself linked to another speaker; "
                 "join the speakers to that leader instead"
             )
-        source = playfi.UNGROUPABLE_SESSIONS.get(pf.paired) if pf else None
+        source = playfi.ungroupable_source(
+            pf, airplay_active=self.coordinator.data.airplay_active
+        )
         if source is not None:
             raise ServiceValidationError(
                 f"{self._rt.device.name} plays {source}, which grouped speakers "
