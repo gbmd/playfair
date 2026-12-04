@@ -7,6 +7,7 @@ leader must be playing, and the member id must sit inside <remotelink>.
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from unittest.mock import patch
 
 import pytest
@@ -98,14 +99,51 @@ async def test_join_explains_a_denied_link(hass: HomeAssistant, setup) -> None: 
         await _join(hass, [OTHER_ENTITY])
 
 
+# What Desk, a Loewe mr3 sharing its AUX input to a Philips TAW6505 from the
+# Play-Fi app, announced: playing, paired 0.0.0.0, only status frames.
+LINE_IN_SHARE = {"paired": "0.0.0.0", "pstate": playfi.PSTATE_PLAYING}
+AIRPLAY = {
+    **LINE_IN_SHARE,
+    "source": playfi.PLAYFI_AIRPLAY,
+    "track": "Song",
+    "artist": "Band",
+    "metadata_reported": True,
+}
+
+
+def test_line_in_share_is_told_from_airplay() -> None:
+    share = playfi.PlayFiState(device_id=LEADER_ID, **LINE_IN_SHARE)
+    assert playfi.is_line_in_share(share)
+    assert playfi.is_line_in_share(replace(share, pstate=playfi.PSTATE_PAUSED))
+    assert playfi.ungroupable_source(share) is None
+    # AirPlay: by its msource and track, or by the speaker's AirPlay endpoint
+    # when only a status frame is at hand.
+    airplay = playfi.PlayFiState(device_id=LEADER_ID, **AIRPLAY)
+    assert not playfi.is_line_in_share(airplay)
+    assert not playfi.is_line_in_share(share, airplay_active=True)
+    assert playfi.ungroupable_source(airplay) == "AirPlay"
+    assert playfi.ungroupable_source(share, airplay_active=True) == "AirPlay"
+    # Stopped, it shares nothing.
+    assert not playfi.is_line_in_share(replace(share, pstate=0))
+
+
+def test_ungroupable_sources() -> None:
+    state = playfi.PlayFiState(device_id=LEADER_ID, pstate=playfi.PSTATE_PLAYING)
+    assert playfi.ungroupable_source(None) is None
+    assert playfi.ungroupable_source(state) is None
+    assert playfi.ungroupable_source(replace(state, paired="666.666.666.666")) is None
+    assert playfi.ungroupable_source(replace(state, paired="11.22.33.44")) == "Chromecast"
+
+
 @pytest.mark.parametrize(
-    ("paired", "source"), [("11.22.33.44", "Chromecast"), ("0.0.0.0", "AirPlay")]
+    ("announce", "source"),
+    [({"paired": "11.22.33.44"}, "Chromecast"), (AIRPLAY, "AirPlay")],
 )
 async def test_join_refuses_a_source_members_cannot_follow(
-    hass: HomeAssistant, setup, paired: str, source: str  # noqa: F811
+    hass: HomeAssistant, setup, announce: dict, source: str  # noqa: F811
 ) -> None:
     _other_entry(hass)
-    await _set_announce(hass, setup, linked=None, paired=paired)
+    await _set_announce(hass, setup, linked=None, **announce)
     sent: list[str] = []
 
     async def link(host, device_id):
@@ -133,6 +171,39 @@ async def test_join_allows_a_spotify_or_app_session(
         with patch(f"{MP}.async_remote_link", link):
             await _join(hass, [OTHER_ENTITY])
     assert sent == [OTHER_ID, OTHER_ID]
+
+
+async def test_join_follows_a_line_in_share(hass: HomeAssistant, setup) -> None:  # noqa: F811
+    """Verified on hardware: members play a leader's shared line-in."""
+    _other_entry(hass)
+    await _set_announce(hass, setup, linked=None, **LINE_IN_SHARE)
+    sent: list[str] = []
+
+    async def link(host, device_id):
+        sent.append(device_id)
+
+    with patch(f"{MP}.async_remote_link", link):
+        await _join(hass, [OTHER_ENTITY])
+    assert sent == [OTHER_ID]
+
+
+async def test_join_refuses_airplay_without_its_metadata(
+    hass: HomeAssistant, setup  # noqa: F811
+) -> None:
+    """A status frame of an AirPlay session looks like a line-in share; the
+    speaker's AirPlay endpoint tells them apart."""
+    _other_entry(hass)
+    coordinator = setup.runtime_data.coordinator
+    coordinator.playfi_seen = time.monotonic()
+    data = replace_playfi(setup, linked=None, **LINE_IN_SHARE)
+    coordinator.async_set_updated_data(replace(data, airplay_active=True))
+    await hass.async_block_till_done()
+    with (
+        patch(f"{MP}.async_remote_link") as link,
+        pytest.raises(ServiceValidationError, match="plays AirPlay"),
+    ):
+        await _join(hass, [OTHER_ENTITY])
+    link.assert_not_called()
 
 
 async def test_join_on_a_member_is_rejected(hass: HomeAssistant, setup) -> None:  # noqa: F811
