@@ -1060,6 +1060,13 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
                 f"{self._rt.device.name} is itself linked to another speaker; "
                 "join the speakers to that leader instead"
             )
+        source = playfi.UNGROUPABLE_SESSIONS.get(pf.paired) if pf else None
+        if source is not None:
+            raise ServiceValidationError(
+                f"{self._rt.device.name} plays {source}, which grouped speakers "
+                "cannot follow. Start Spotify, a favourite or a Play-Fi app "
+                "service on it first, or use a Music Assistant group"
+            )
         for entity_id in dict.fromkeys(group_members):
             rt = self._speaker_runtime(entity_id)
             if rt is self._rt:

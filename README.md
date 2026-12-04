@@ -494,8 +494,9 @@ What the leader plays decides whether members can follow:
 | Chromecast: `play_media` URLs, TTS, Music Assistant | No |
 | AirPlay | No |
 
-With Chromecast or AirPlay the leader accepts the join, but the members never
-start. Use Music Assistant's own groups for those.
+With Chromecast or AirPlay the speaker would accept the link, but the members
+never start, so `media_player.join` refuses such a leader with an error. Use
+Music Assistant's own groups for those.
 
 - The leader has to be playing. A speaker with nothing playing refuses the
   join.
