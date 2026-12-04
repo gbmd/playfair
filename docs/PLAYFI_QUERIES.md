@@ -239,15 +239,23 @@ preset, not the live group.
 | 37 | `headfi` | **Read** | Replies the current headphone/line input, e.g. `<headfi>AUX</headfi>`; the Philips TAW6505 reports `<headfi>AUX_IN</headfi>`. Treat the value as a model-specific label. |
 | 38 | `headfi` | Ack | Replied `denied`. |
 
-The `headfi` queries do not switch the input. Tested on a Loewe klang mr3
-(firmware 50871009), idle, with query 37 reading `AUX`: 34, 35 and 39 with
+The `headfi` queries belong to Play-Fi's **line-in sharing**: a speaker streams
+its AUX input over Wi-Fi to other speakers (the Play-Fi app offers this). They
+do not select an input, and no local query that selects Bluetooth is known.
+
+Tested on a Loewe klang mr3 (firmware 50871009), idle, with 37 reading `AUX`:
+34, 35 and 39 with
 `<headfi><deviceid>ID</deviceid><input>VALUE</input><headphoneonly>0</headphoneonly></headfi>`
-all replied `granted` for `AUX`, `BLUETOOTH`, `BT` and a made-up value alike;
-37 still read `AUX` afterwards, the session stayed `available` and the
-broadcast showed no source change. A bare 38 replied `denied`. The name
-suggests Play-Fi's headphone feature (streaming a speaker's input to the app),
-not input selection. No local query that selects Bluetooth or another input
-is known.
+replied `granted` for `AUX`, `BLUETOOTH`, `BT` and a made-up value alike (the
+value is not validated), and 37 kept reading `AUX`. Afterwards the speaker's
+light showed the line-in share state, so one of these starts sharing; which
+one, and which stops it, is not yet known. A bare 38 replied `denied`.
+
+A speaker sharing its line-in, as the leader of a live group, announces
+`pstate` 1 (playing), status `paired` with `<paired>` `0.0.0.0` (the same value
+as AirPlay), and no `<metadata>` block and no `msource`; members carry its id
+in `<linked>` and play along (verified with a Loewe mr3 leader and a Philips
+TAW6505 member). AirPlay is told apart by its `msource` `airplay_media`.
 | 16 | `audio_cue` | Ack | `<audiocue>` with an optional `<channel>`. |
 
 ## Identity and network
