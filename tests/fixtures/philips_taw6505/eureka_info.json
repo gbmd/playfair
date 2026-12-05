@@ -1,0 +1,45 @@
+{
+  "bssid": "00:00:00:00:00:00",
+  "build_version": "310669",
+  "cast_build_revision": "1.56.310669",
+  "closed_caption": {},
+  "connected": true,
+  "ethernet_connected": false,
+  "has_update": false,
+  "hotspot_bssid": "FA:8F:CA:00:00:02",
+  "ip_address": "192.0.2.10",
+  "locale": "en_US",
+  "location": {
+    "country_code": "EU",
+    "latitude": 255.0,
+    "longitude": 255.0
+  },
+  "mac_address": "60:B6:06:00:00:02",
+  "name": "Philips TAW6505",
+  "opt_in": {
+    "crash": true,
+    "opencast": false,
+    "stats": true
+  },
+  "release_track": "stable-channel",
+  "setup_state": 60,
+  "setup_stats": {
+    "historically_succeeded": true,
+    "num_check_connectivity": 0,
+    "num_connect_wifi": 0,
+    "num_connected_wifi_not_saved": 0,
+    "num_initial_eureka_info": 0,
+    "num_obtain_ip": 0
+  },
+  "ssdp_udn": "0b1c2d3e-4f50-4162-8374-95a6b7c8d9e0",
+  "ssid": "Example Network 5GHz",
+  "time_format": 1,
+  "timezone": "America/Los_Angeles",
+  "tos_accepted": true,
+  "uma_client_id": "1a2b3c4d-5e6f-4071-8293-a4b5c6d7e8f9",
+  "uptime": 416489.210612,
+  "version": 12,
+  "wpa_configured": true,
+  "wpa_id": 1,
+  "wpa_state": 10
+}
