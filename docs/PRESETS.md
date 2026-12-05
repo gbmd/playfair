@@ -33,15 +33,19 @@ data:
 
 Playing a preset also links the speakers that were saved with it, like the
 button does on the speaker. The play command itself starts the addressed
-speaker only, so the integration links the others after the preset starts: it waits for the speaker to hold a session, links each saved
-speaker that is set up here, sets each to the leader's current volume, and
-restores the preset's shuffle and repeat. Speakers that hold a session of
-their own (Spotify Connect, AirPlay) or follow another leader are left alone,
-and a failed step is only logged at debug level. If the speaker hasn't started
-a few seconds after the play command, a play command follows (the speaker
-acknowledges preset play even when it starts nothing), and the group is not
-restored. A preset played with its own button on the speaker needs none of
-this: the speaker links the saved speakers itself.
+speaker only, so the integration links the others after the preset starts: it
+waits for the speaker to hold a session, links each saved speaker that is set
+up here, sets each to the leader's current volume, and restores the preset's
+shuffle and repeat. Speakers that hold a session of their own (Spotify
+Connect, AirPlay) or follow another leader are left alone, and a failed step
+is only logged at debug level.
+
+If the speaker hasn't started a few seconds after the play command, a play
+command follows (the speaker acknowledges preset play even when it starts
+nothing). The group is still restored afterwards: the restore waits for the
+session that play command starts, and only gives up if none appears within
+about 15 seconds. A preset played with its own button on the speaker needs
+none of this: the speaker links the saved speakers itself.
 
 ## Saving a favourite from Home Assistant
 

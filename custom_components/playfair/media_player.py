@@ -483,7 +483,9 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @property
     def _session_features(self) -> MediaPlayerEntityFeature:
-        if (pf := self._playfi) is not None:
+        # A live-group member's own announce carries no controls; the leader's
+        # does, and the commands are routed to the leader, so use its announce.
+        if (pf := self._transport_state) is not None:
             # The speaker accepts play/pause/skip for its own sessions over
             # Play-Fi; expose what its transport controls advertise.
             # Verified sources keep the controls unless the speaker disables
@@ -767,7 +769,7 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @property
     def shuffle(self) -> bool | None:
-        if (pf := self._playfi) is not None:
+        if (pf := self._transport_state) is not None:
             name = self._playfi_control(pf, "SHUFFLE")
             return pf.selected.get(name, False) if name else None
         mode = PLAY_MODES.get(self.coordinator.data.upnp.play_mode or "")
@@ -777,7 +779,7 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @property
     def repeat(self) -> RepeatMode | None:
-        if (pf := self._playfi) is not None:
+        if (pf := self._transport_state) is not None:
             name = self._playfi_control(pf, "REPEAT")
             if name is None:
                 return None
@@ -840,8 +842,10 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @_command
     async def async_media_play(self) -> None:
-        if self._playfi is not None:
-            await async_send_transport(self._rt.speaker.host, playfi.TRANSPORT_PLAY)
+        if self._playfi is not None or self._member_leader is not None:
+            await async_send_transport(
+                self._transport_rt.speaker.host, playfi.TRANSPORT_PLAY
+            )
             return
         if self._spotify is not None:
             await self._spotify_call("media_play")
@@ -853,8 +857,10 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @_command
     async def async_media_pause(self) -> None:
-        if self._playfi is not None:
-            await async_send_transport(self._rt.speaker.host, playfi.TRANSPORT_PAUSE)
+        if self._playfi is not None or self._member_leader is not None:
+            await async_send_transport(
+                self._transport_rt.speaker.host, playfi.TRANSPORT_PAUSE
+            )
             return
         if self._spotify is not None:
             await self._spotify_call("media_pause")
@@ -876,8 +882,10 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @_command
     async def async_media_next_track(self) -> None:
-        if self._playfi is not None:
-            await async_send_transport(self._rt.speaker.host, playfi.TRANSPORT_NEXT)
+        if self._playfi is not None or self._member_leader is not None:
+            await async_send_transport(
+                self._transport_rt.speaker.host, playfi.TRANSPORT_NEXT
+            )
             return
         if self._spotify is not None:
             await self._spotify_call("media_next_track")
@@ -889,9 +897,9 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @_command
     async def async_media_previous_track(self) -> None:
-        if self._playfi is not None:
+        if self._playfi is not None or self._member_leader is not None:
             await async_send_transport(
-                self._rt.speaker.host, playfi.TRANSPORT_PREVIOUS
+                self._transport_rt.speaker.host, playfi.TRANSPORT_PREVIOUS
             )
             return
         if self._spotify is not None:
@@ -948,22 +956,22 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @_command
     async def async_set_shuffle(self, shuffle: bool) -> None:
-        if self._playfi is not None:
+        if self._playfi is not None or self._member_leader is not None:
             code = playfi.TRANSPORT_SHUFFLE_ON if shuffle else playfi.TRANSPORT_SHUFFLE_OFF
-            await async_send_transport(self._rt.speaker.host, code)
+            await async_send_transport(self._transport_rt.speaker.host, code)
             return
         await self._set_play_mode(shuffle, self.repeat or RepeatMode.OFF)
 
     @_command
     async def async_set_repeat(self, repeat: RepeatMode) -> None:
-        if self._playfi is not None:
+        if self._playfi is not None or self._member_leader is not None:
             # Play-Fi has only repeat on and off; repeat one turns it on.
             code = (
                 playfi.TRANSPORT_REPEAT_OFF
                 if repeat == RepeatMode.OFF
                 else playfi.TRANSPORT_REPEAT_ON
             )
-            await async_send_transport(self._rt.speaker.host, code)
+            await async_send_transport(self._transport_rt.speaker.host, code)
             return
         await self._set_play_mode(bool(self.shuffle), repeat)
 
@@ -1117,10 +1125,24 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
         return False
 
     async def _preset_transport(self, host: str, code: int) -> None:
-        try:
-            await async_send_transport(host, code)
-        except PlayFiError:
-            _LOGGER.debug("Preset transport restore failed", exc_info=True)
+        """Send one transport toggle, retrying once if the speaker denies it.
+
+        The speaker occasionally denies a toggle while it is still settling
+        into the new session (seen on hardware as repeat denied in all three
+        tries of one run, then granted every time once the group had formed).
+        """
+        for attempt in range(2):
+            try:
+                await async_send_transport(host, code)
+                return
+            except PlayFiError:
+                if attempt:
+                    _LOGGER.debug(
+                        "%s: preset transport %s failed twice", self._label, code,
+                        exc_info=True,
+                    )
+                    return
+                await asyncio.sleep(PRESET_TRANSPORT_GAP)
 
     # ---- preset writes (Play-Fi query 61) -----------------------------------
 
@@ -1272,6 +1294,22 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
         """The leader's live announce, when this speaker follows it."""
         leader = self._member_leader
         return self._announce(leader) if leader is not None else None
+
+    @property
+    def _transport_rt(self) -> PlayfairRuntimeData:
+        """The speaker a transport command has to go to.
+
+        A live-group member refuses play, next and previous (``denied``) and
+        accepts pause without acting on it, because the session belongs to the
+        leader. Sending the command to the leader controls the whole group, so
+        a member's transport is routed there. Volume and mute stay local.
+        """
+        return self._member_leader or self._rt
+
+    @property
+    def _transport_state(self) -> PlayFiState | None:
+        """The announce that carries the transport controls for this speaker."""
+        return self._leader_state or self._playfi
 
     def _speaker_by_id(self, device_id: str) -> PlayfairRuntimeData | None:
         return next(

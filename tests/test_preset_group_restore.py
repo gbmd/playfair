@@ -14,6 +14,7 @@ import pytest
 from homeassistant.components.media_player import (
     ATTR_MEDIA_ARTIST,
     ATTR_MEDIA_TITLE,
+    MediaPlayerEntityFeature,
 )
 from homeassistant.const import CONF_HOST, STATE_PAUSED, STATE_PLAYING
 from homeassistant.core import HomeAssistant
@@ -248,6 +249,8 @@ def _leader(
     track: str = "Song",
     pstate: int = playfi.PSTATE_PLAYING,
     image_url: str = "https://i.scdn.co/image/abc",
+    controls: dict[str, bool] | None = None,
+    selected: dict[str, bool] | None = None,
 ) -> PlayFiState:
     return PlayFiState(
         ip_address=HOST,
@@ -257,6 +260,15 @@ def _leader(
         album="Album",
         track=track,
         image_url=image_url,
+        controls=controls
+        or {
+            "PLAY_PAUSE": True,
+            "NEXT": True,
+            "PREVIOUS": True,
+            "SHUFFLE": True,
+            "REPEAT": True,
+        },
+        selected=selected or {},
         metadata_reported=True,
     )
 
@@ -408,3 +420,114 @@ async def test_transport_toggles_are_paced(hass: HomeAssistant, setup) -> None:
 
     assert len(sent) == 2
     assert sent[1] - sent[0] >= 0.2
+
+
+# ---- member transport --------------------------------------------------------
+#
+# A live-group member refuses play, next and previous (denied) and accepts
+# pause without acting on it, because the session belongs to the leader. The
+# commands are routed to the leader, which controls the whole group.
+
+
+async def _member_playing(hass: HomeAssistant) -> None:
+    """A leader playing Spotify with the other speaker linked to it."""
+    FakePlayFiListener.by_host[HOST].push(_leader())
+    await hass.async_block_till_done()
+    await _push_member(hass)
+
+
+@pytest.mark.parametrize(
+    ("service", "code"),
+    [
+        ("media_play", playfi.TRANSPORT_PLAY),
+        ("media_pause", playfi.TRANSPORT_PAUSE),
+        ("media_next_track", playfi.TRANSPORT_NEXT),
+        ("media_previous_track", playfi.TRANSPORT_PREVIOUS),
+    ],
+)
+async def test_member_transport_goes_to_the_leader(
+    hass: HomeAssistant, two_speakers, service: str, code: int
+) -> None:
+    await _member_playing(hass)
+    sent: list[tuple[str, int]] = []
+
+    async def transport(host, transport_code):
+        sent.append((host, transport_code))
+
+    with patch(f"{MP}.async_send_transport", transport):
+        await hass.services.async_call(
+            "media_player", service, {"entity_id": OTHER_ENTITY}, blocking=True
+        )
+
+    # The leader's host, not the member's: the member denies these.
+    assert sent == [(HOST, code)]
+
+
+async def test_member_shuffle_and_repeat_go_to_the_leader(
+    hass: HomeAssistant, two_speakers
+) -> None:
+    await _member_playing(hass)
+    sent: list[tuple[str, int]] = []
+
+    async def transport(host, code):
+        sent.append((host, code))
+
+    with patch(f"{MP}.async_send_transport", transport):
+        await hass.services.async_call(
+            "media_player", "shuffle_set",
+            {"entity_id": OTHER_ENTITY, "shuffle": True}, blocking=True,
+        )
+        await hass.services.async_call(
+            "media_player", "repeat_set",
+            {"entity_id": OTHER_ENTITY, "repeat": "off"}, blocking=True,
+        )
+
+    assert sent == [
+        (HOST, playfi.TRANSPORT_SHUFFLE_ON),
+        (HOST, playfi.TRANSPORT_REPEAT_OFF),
+    ]
+
+
+async def test_member_exposes_the_leaders_transport_features(
+    hass: HomeAssistant, two_speakers
+) -> None:
+    """The member's own announce has no controls; the leader's do."""
+    await _member_playing(hass)
+    features = hass.states.get(OTHER_ENTITY).attributes["supported_features"]
+    assert features & MediaPlayerEntityFeature.PLAY
+    assert features & MediaPlayerEntityFeature.PAUSE
+    assert features & MediaPlayerEntityFeature.NEXT_TRACK
+    assert features & MediaPlayerEntityFeature.PREVIOUS_TRACK
+
+
+async def test_member_shuffle_state_follows_the_leader(
+    hass: HomeAssistant, two_speakers
+) -> None:
+    FakePlayFiListener.by_host[HOST].push(
+        _leader(controls={"SHUFFLE": True, "REPEAT": True},
+                selected={"SHUFFLE": True, "REPEAT": False})
+    )
+    await hass.async_block_till_done()
+    await _push_member(hass)
+
+    attrs = hass.states.get(OTHER_ENTITY).attributes
+    assert attrs["shuffle"] is True
+    assert attrs["repeat"] == "off"
+
+
+async def test_leader_transport_stays_on_the_leader(
+    hass: HomeAssistant, two_speakers
+) -> None:
+    """A leader is not a member, so its own host is used."""
+    FakePlayFiListener.by_host[HOST].push(_leader())
+    await hass.async_block_till_done()
+    sent: list[tuple[str, int]] = []
+
+    async def transport(host, code):
+        sent.append((host, code))
+
+    with patch(f"{MP}.async_send_transport", transport):
+        await hass.services.async_call(
+            "media_player", "media_pause", {"entity_id": ENTITY_ID}, blocking=True
+        )
+    assert sent == [(HOST, playfi.TRANSPORT_PAUSE)]
