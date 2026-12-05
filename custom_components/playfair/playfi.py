@@ -448,11 +448,12 @@ def rename_command(name: str) -> str:
 def preset_play_command(position: int) -> str:
     """Build a play-preset document.
 
-    ``position`` is the 1-based position in the preset store order (query 60),
-    not the preset's slot id. The speaker does not validate it.
+    ``position`` is the 0-based position in the preset store order (the
+    ``<index>`` of the query-60 reply), not the preset's slot id. The speaker
+    does not validate it.
     """
-    if position < 1:
-        raise ValueError("preset position is 1-based")
+    if position < 0:
+        raise ValueError("preset position cannot be negative")
     # The index goes inside <presetindexplay> (see docs/PLAYFI_QUERIES.md).
     # Sent bare, the speaker acknowledges it but plays the first preset.
     body = f"<presetindexplay>{_field('presetindex', int(position))}</presetindexplay>"
@@ -730,10 +731,10 @@ def parse_presets(docs: list[str]) -> list[Preset] | None:
         return None
     records.sort(key=lambda r: (r[0], r[1]))
     presets: list[Preset] = []
-    for position, (_index, _seq, rec) in enumerate(records, start=1):
+    for position, (_index, _seq, rec) in enumerate(records):
         slot = _node_int(rec, "id")
         if slot is None:
-            slot = position
+            slot = position + 1
         if slot not in PRESET_SLOTS:
             # Not a button. Skipping it keeps the positions of the others,
             # which count every stored record.

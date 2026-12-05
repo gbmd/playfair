@@ -44,7 +44,9 @@ If the speaker hasn't started a few seconds after the play command, a play
 command follows (the speaker acknowledges preset play even when it starts
 nothing). The group is still restored afterwards: the restore waits for the
 session that play command starts, and only gives up if none appears within
-about 15 seconds. A preset played with its own button on the speaker needs
+about 15 seconds. This follow-up is called off if you pause, stop, close the
+zone, unjoin, play something else or pick another preset from Home Assistant
+before it has finished. A preset played with its own button on the speaker needs
 none of this: the speaker links the saved speakers itself.
 
 ## Saving a favourite from Home Assistant

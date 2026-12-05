@@ -857,6 +857,7 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @_command
     async def async_media_pause(self) -> None:
+        self._cancel_preset_followups()
         if self._playfi is not None or self._member_leader is not None:
             await async_send_transport(
                 self._transport_rt.speaker.host, playfi.TRANSPORT_PAUSE
@@ -872,6 +873,7 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @_command
     async def async_media_stop(self) -> None:
+        self._cancel_preset_followups()
         if self._spotify is not None:
             await self._spotify_call("media_pause")
             return
@@ -989,6 +991,8 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
         preset is added or deleted, and the speaker accepts any position. So
         read the store fresh and map the slot to its current position.
         """
+        # A newer preset replaces whatever the previous one still had to do.
+        generation = self._rt.cancel_preset_followup()
         presets = await self.coordinator.async_reload_presets()
         preset = next((p for p in presets or [] if p.slot == slot), None)
         if preset is None:
@@ -996,11 +1000,24 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
         host = self._rt.speaker.host
         self.coordinator.async_expect_preset(preset)
         await async_play_preset(host, preset.position)
-        self._entry.async_create_background_task(
+        if generation != self._rt.preset_generation:
+            # Stopped, closed or replaced while the command was on its way.
+            return
+        self._rt.preset_task = self._entry.async_create_background_task(
             self.hass,
             self._ensure_preset_started(host, preset),
             f"{DOMAIN}_preset_start",
         )
+
+    def _cancel_preset_followups(self) -> None:
+        """Stop a pending preset follow-up from undoing what the user does next.
+
+        It would send play after a pause or close zone, or link speakers again
+        after an unjoin. On a group member the follow-up is the leader's.
+        """
+        self._rt.cancel_preset_followup()
+        if (leader := self._member_leader) is not None:
+            leader.cancel_preset_followup()
 
     async def _ensure_preset_started(self, host: str, preset: Preset) -> None:
         await asyncio.sleep(PRESET_START_CHECK)
@@ -1389,6 +1406,7 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     async def async_unjoin_player(self) -> None:
         """Leave the live group, or, on a leader, unlink every member."""
+        self._cancel_preset_followups()
         own_id = self._group_id(self._rt)
         pf = self._announce(self._rt)
         if pf is not None and pf.linked:
@@ -1623,6 +1641,7 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
         The speaker ends its session, its live group is dissolved and the
         speakers go idle.
         """
+        self._cancel_preset_followups()
         await async_close_zone(self._rt.speaker.host)
 
     @staticmethod
@@ -1718,6 +1737,7 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
         if (slot := self._preset_slot(media_type, media_id)) is not None:
             await self._play_preset(slot)
             return
+        self._cancel_preset_followups()
         title: str | None = (kwargs.get("extra") or {}).get("title")
         mime = "audio/mpeg"
         if media_source.is_media_source_id(media_id):
