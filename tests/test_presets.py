@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -236,6 +238,69 @@ async def test_preset_play_falls_back_to_play(
         await _call(hass, "play_media", media_content_type="preset", media_content_id="1")
         await hass.async_block_till_done(wait_background_tasks=True)
     send.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("service", "data"),
+    [
+        ("media_pause", {}),
+        ("media_stop", {}),
+        ("unjoin", {}),
+        ("play_media", {"media_content_type": "preset", "media_content_id": "5"}),
+    ],
+)
+async def test_preset_followup_is_called_off(
+    hass: HomeAssistant, setup, playfi_control, service: str, data: dict
+) -> None:
+    """The delayed retry and restore must not undo what the user does next."""
+    playfi_control.session_state = "available"
+    with (
+        patch("custom_components.playfair.media_player.PRESET_START_CHECK", 60),
+        patch(
+            "custom_components.playfair.media_player.async_send_transport",
+            new=AsyncMock(),
+        ),
+    ):
+        await _call(hass, "play_media", media_content_type="preset", media_content_id="1")
+        [entry] = hass.config_entries.async_loaded_entries(DOMAIN)
+        pending = entry.runtime_data.preset_task
+        assert pending is not None and not pending.done()
+        # What the command itself does is covered elsewhere and may fail here.
+        with contextlib.suppress(HomeAssistantError):
+            await _call(hass, service, **data)
+        await asyncio.wait([pending])
+        assert pending.cancelled()
+        entry.runtime_data.cancel_preset_followup()
+
+
+async def test_close_zone_calls_off_the_preset_followup(
+    hass: HomeAssistant, setup, playfi_control
+) -> None:
+    with (
+        patch("custom_components.playfair.media_player.PRESET_START_CHECK", 60),
+        patch("custom_components.playfair.media_player.async_close_zone", new=AsyncMock()),
+    ):
+        await _call(hass, "play_media", media_content_type="preset", media_content_id="1")
+        [entry] = hass.config_entries.async_loaded_entries(DOMAIN)
+        pending = entry.runtime_data.preset_task
+        await hass.services.async_call(
+            DOMAIN, "close_zone", {"entity_id": ENTITY_ID}, blocking=True
+        )
+        await asyncio.wait([pending])
+    assert pending.cancelled()
+
+
+async def test_close_zone_while_the_preset_command_is_in_flight(
+    hass: HomeAssistant, setup, playfi_control
+) -> None:
+    [entry] = hass.config_entries.async_loaded_entries(DOMAIN)
+
+    async def play(host: str, position: int) -> None:
+        entry.runtime_data.cancel_preset_followup()
+
+    with patch("custom_components.playfair.media_player.async_play_preset", play):
+        await _call(hass, "play_media", media_content_type="preset", media_content_id="1")
+    assert entry.runtime_data.preset_task is None
 
 
 async def test_set_preset_unlinks(hass: HomeAssistant, setup, playfi_control) -> None:

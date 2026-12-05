@@ -448,11 +448,12 @@ def rename_command(name: str) -> str:
 def preset_play_command(position: int) -> str:
     """Build a play-preset document.
 
-    ``position`` is the 1-based position in the preset store order (query 60),
-    not the preset's slot id. The speaker does not validate it.
+    ``position`` is the 0-based position among the button presets in store
+    order (query 60), not the preset's slot id. The speaker does not validate
+    it.
     """
-    if position < 1:
-        raise ValueError("preset position is 1-based")
+    if position < 0:
+        raise ValueError("preset position cannot be negative")
     # The index goes inside <presetindexplay> (see docs/PLAYFI_QUERIES.md).
     # Sent bare, the speaker acknowledges it but plays the first preset.
     body = f"<presetindexplay>{_field('presetindex', int(position))}</presetindexplay>"
@@ -697,8 +698,9 @@ def _split_list(value: str | None) -> list[str]:
 def parse_presets(docs: list[str]) -> list[Preset] | None:
     """Presets from a query-60 reply, in store order.
 
-    Only the button slots (``PRESET_SLOTS``) are returned, but ``position``
-    still counts every stored record, because query 66 does. Returns an empty
+    Only the button slots (``PRESET_SLOTS``) are returned, and ``position``
+    is the 0-based place among those, which is what query 66 takes: the MR3's
+    extra record with id 0 is not counted. Returns an empty
     list when the speaker has none (it replies with a bare
     ``presetmanagement`` result), and None if the reply holds no
     ``presetmanagement`` element at all.
@@ -730,13 +732,12 @@ def parse_presets(docs: list[str]) -> list[Preset] | None:
         return None
     records.sort(key=lambda r: (r[0], r[1]))
     presets: list[Preset] = []
-    for position, (_index, _seq, rec) in enumerate(records, start=1):
+    for position, (_index, _seq, rec) in enumerate(records):
         slot = _node_int(rec, "id")
         if slot is None:
-            slot = position
+            slot = position + 1
         if slot not in PRESET_SLOTS:
-            # Not a button. Skipping it keeps the positions of the others,
-            # which count every stored record.
+            # Not a button, and query 66 does not count it.
             continue
         volumes: list[int] = []
         for part in _split_list(rec.findtext("devicevolumes")):
@@ -745,7 +746,7 @@ def parse_presets(docs: list[str]) -> list[Preset] | None:
         presets.append(
             Preset(
                 slot=slot,
-                position=position,
+                position=len(presets),
                 title=_unescape(rec.findtext("trackname")),
                 artist=_unescape(rec.findtext("artist")),
                 album=_unescape(rec.findtext("album")),

@@ -531,3 +531,18 @@ async def test_leader_transport_stays_on_the_leader(
             "media_player", "media_pause", {"entity_id": ENTITY_ID}, blocking=True
         )
     assert sent == [(HOST, playfi.TRANSPORT_PAUSE)]
+
+
+async def test_member_pause_calls_off_the_leaders_preset_followup(
+    hass: HomeAssistant, two_speakers
+) -> None:
+    await _member_playing(hass)
+    leader = two_speakers[HOST].runtime_data
+    before = leader.preset_generation
+
+    with patch(f"{MP}.async_send_transport", new=AsyncMock()):
+        await hass.services.async_call(
+            "media_player", "media_pause", {"entity_id": OTHER_ENTITY}, blocking=True
+        )
+
+    assert leader.preset_generation > before

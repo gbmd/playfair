@@ -53,7 +53,7 @@ def test_decode_frames_ignores_garbage() -> None:
 def test_parse_presets_in_store_order() -> None:
     # Frames out of order still come back in store order.
     presets = playfi.parse_presets(list(reversed(PRESET_DOCS)))
-    assert [(p.slot, p.position) for p in presets] == [(1, 1), (2, 2), (5, 3)]
+    assert [(p.slot, p.position) for p in presets] == [(1, 0), (2, 1), (5, 2)]
     second = presets[1]
     assert second.title == "Don't Stop"
     assert second.station == "List 2"
@@ -69,14 +69,14 @@ def test_parse_presets_in_store_order() -> None:
 
 def test_parse_presets_skips_records_that_are_not_buttons() -> None:
     # The MR3 keeps a record with id 0 at the front of its store. It is not a
-    # button, but query 66 still counts it, so slot 1 plays at position 2.
+    # button and query 66 does not count it, so slot 1 plays at position 0.
     extra = PRESET_DOCS[0].replace("<id>1</id>", "<id>0</id>")
     shifted = [
         doc.replace(f"<index>{i}</index>", f"<index>{i + 1}</index>")
         for i, doc in enumerate(PRESET_DOCS)
     ]
     presets = playfi.parse_presets([extra, *shifted])
-    assert [(p.slot, p.position) for p in presets] == [(1, 2), (2, 3), (5, 4)]
+    assert [(p.slot, p.position) for p in presets] == [(1, 0), (2, 1), (5, 2)]
     # A store holding only records that are not buttons has no presets.
     assert playfi.parse_presets([extra.replace("<count>3</count>", "<count>1</count>")]) == []
 
@@ -185,8 +185,9 @@ def test_preset_play_command() -> None:
         playfi.preset_play_command(3)
         == "<api><query>66</query><presetindexplay><presetindex>3</presetindex></presetindexplay></api>"
     )
+    assert "<presetindex>0</presetindex>" in playfi.preset_play_command(0)
     with pytest.raises(ValueError):
-        playfi.preset_play_command(0)
+        playfi.preset_play_command(-1)
 
 
 def test_transport_control_selected_flags() -> None:

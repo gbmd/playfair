@@ -97,6 +97,18 @@ class PlayfairRuntimeData:
     coordinator: PlayfairCoordinator
     cast: CastBridge | None
     playfi_listener: object | None = None
+    # The follow-up of the last preset play (retry, group and play mode
+    # restore), and a counter that moves whenever it is called off.
+    preset_task: asyncio.Task[None] | None = None
+    preset_generation: int = 0
+
+    def cancel_preset_followup(self) -> int:
+        """Call off a pending preset follow-up; return the new generation."""
+        self.preset_generation += 1
+        if self.preset_task is not None:
+            self.preset_task.cancel()
+            self.preset_task = None
+        return self.preset_generation
 
 
 type PlayfairConfigEntry = ConfigEntry[PlayfairRuntimeData]

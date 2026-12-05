@@ -171,6 +171,7 @@ def _other_entry(
     runtime = SimpleNamespace(
         speaker=SimpleNamespace(host=host),
         device=SimpleNamespace(udn=udn, name="Other", vendor="LOEWE", model="MR3_GC"),
+        cancel_preset_followup=lambda: 0,
         coordinator=_FakeCoordinator(
             data=SimpleNamespace(playfi=playfi_state),
             playfi_seen=time.monotonic() if playfi_seen is None else playfi_seen,
