@@ -16,7 +16,12 @@
 - **Members show the leader's now-playing.** A linked member plays the
   leader's stream and its own announce carries no track data, so the member's
   media player shows the leader's track, artist, album, cover and state when
-  the leader is set up here. Its volume and mute stay its own.
+  the leader is set up here. Its volume and mute stay its own, and its
+  transport controls act on the leader.
+- **A member's shuffle and repeat state is not shown.** The leader's announce
+  does not advertise those toggles for a Spotify Connect session, so the
+  member entity has no shuffle or repeat state to read. The commands still
+  work; they go to the leader.
 - **Zones**, **input switching** and **EQ** have no usable local API, so they
   are not supported.
 - **Shuffle and repeat** for Spotify Connect and other Play-Fi services only

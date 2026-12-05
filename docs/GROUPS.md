@@ -52,6 +52,13 @@ Music Assistant's own groups for those.
   The same goes for sharing a speaker's line-in (AUX) input: start it in the
   Play-Fi app, then join speakers to that one.
 - A speaker that is a member cannot lead; join to its leader instead.
+- Play, pause, next, previous, shuffle and repeat on a member are sent to its
+  leader, which controls the whole group. The member itself refuses play, next
+  and previous, and accepts pause without acting on it, because the session
+  belongs to the leader. Volume and mute stay local to the member.
+- A member shows the leader's now-playing: state, source, title, artist, album
+  and cover, when the leader is set up here. Its own announce carries the
+  leader's id but no track data.
 
 ## Saved groups
 
