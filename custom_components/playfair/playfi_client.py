@@ -315,7 +315,7 @@ async def async_send_volume(host: str, device_id: str, volume: int, internal: in
 
 
 async def async_play_preset(host: str, position: int) -> None:
-    """Play the preset at a 0-based position in the store order (query 66).
+    """Play the button preset at a 0-based position in store order (query 66).
 
     The speaker acknowledges any position, so callers check it against the
     store first.
