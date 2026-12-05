@@ -453,7 +453,10 @@ def preset_play_command(position: int) -> str:
     """
     if position < 1:
         raise ValueError("preset position is 1-based")
-    return query_command(QUERY_PRESET_PLAY, _field("presetindex", int(position)))
+    # The index goes inside <presetindexplay> (see docs/PLAYFI_QUERIES.md).
+    # Sent bare, the speaker acknowledges it but plays the first preset.
+    body = f"<presetindexplay>{_field('presetindex', int(position))}</presetindexplay>"
+    return query_command(QUERY_PRESET_PLAY, body)
 
 
 def transport_command(code: int) -> str:
