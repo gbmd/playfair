@@ -1,0 +1,13 @@
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>
+<u:GetMediaInfoResponse xmlns:u="urn:upnp-org:serviceId:AVTransport">
+<NrTracks>0</NrTracks>
+<MediaDuration>00:00:00</MediaDuration>
+<CurrentURI></CurrentURI>
+<CurrentURIMetaData></CurrentURIMetaData>
+<NextURI></NextURI>
+<NextURIMetaData></NextURIMetaData>
+<RecordMedium>NOT_IMPLEMENTED</RecordMedium>
+<WriteStatus>NOT_IMPLEMENTED</WriteStatus>
+<PlayMedium>THIRD-DLNA</PlayMedium>
+</u:GetMediaInfoResponse>
+</s:Body> </s:Envelope>

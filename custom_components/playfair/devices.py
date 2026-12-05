@@ -76,12 +76,12 @@ DEVICES: tuple[DeviceModel, ...] = (
     DeviceModel(
         brand="Philips",
         name="TAW6505",
-        support=Support.EXPECTED,
+        support=Support.TESTED,
         manufacturer="Philips",
         models=("W6505_GC",),
         preset_buttons=False,
         notes=(
-            "Same Play-Fi build as the klang (50871009); read queries verified, "
+            "Same Play-Fi build as the klang (50871009). "
             "UPnP renderer not on 49152 (found by the port search)."
         ),
     ),

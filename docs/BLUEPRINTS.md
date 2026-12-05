@@ -1,0 +1,43 @@
+# Blueprints
+
+## Volume buttons join and leave a Music Assistant group
+
+[![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fgbmd%2Fplayfair%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fplayfair%2Fvolume_buttons_join_music_assistant_group.yaml)
+
+Walk up to a speaker and press **volume up**: while a Music Assistant group is
+playing, an idle speaker joins it. Turn a speaker in the group **all the way
+down** and it leaves; its volume goes back to the group's, so the next join is
+audible. Only presses on the speaker itself count; changes made by Home
+Assistant, scripts or Music Assistant are ignored.
+
+Create one automation per speaker: pick the speaker's Playfair media player,
+the same speaker's Music Assistant player and the group. For a stereo pair, add
+the other half as a partner in both automations.
+
+Why volume: a short press on an idle speaker sends nothing to Home Assistant
+(no broadcast, UPnP or Cast change), while every volume step is broadcast
+within about a second. Needs 0.9.17 or later.
+
+File: [`blueprints/automation/playfair/volume_buttons_join_music_assistant_group.yaml`](../blueprints/automation/playfair/volume_buttons_join_music_assistant_group.yaml)
+
+## Volume buttons join and leave a live Play-Fi group
+
+[![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fgbmd%2Fplayfair%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fplayfair%2Fvolume_buttons_join_playfi_group.yaml)
+
+The same gestures without Music Assistant, on a [live group](GROUPS.md#live-groups):
+while a speaker leads a playing group (Spotify Connect, a favourite, or a
+Play-Fi app service such as TuneIn), press **volume up** on an idle speaker
+and it is linked to that leader with `media_player.join`, at the group's
+volume. Turn a member **all the way down** and `media_player.unjoin` takes it
+out; its volume goes back to the leader's. The leader itself never leaves
+this way, because unjoining the leader unlinks every member.
+
+Create one automation per speaker and pick its Playfair media player. For a
+stereo pair, add the other half as a partner in both automations. **Groups to
+join** limits it to groups that hold one of the chosen speakers; left empty,
+the speaker joins the biggest playing group whose music members can follow
+(not Chromecast or AirPlay). Volume 0 is ignored for the first 10 seconds
+after the leader starts playing, because a speaker near 0 can briefly report
+0 while a stream starts.
+
+File: [`blueprints/automation/playfair/volume_buttons_join_playfi_group.yaml`](../blueprints/automation/playfair/volume_buttons_join_playfi_group.yaml)
