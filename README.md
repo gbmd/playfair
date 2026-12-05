@@ -190,6 +190,10 @@ data:
   media_content_id: "2"   # the slot (button) number
 ```
 
+Playing a preset also links the speakers that were saved with it, like the
+button does on the speaker: see
+[When something starts on the speaker](#when-something-starts-on-the-speaker).
+
 #### When something starts on the speaker
 
 `event.<speaker>_session_started` fires within a few seconds of the speaker
@@ -225,9 +229,16 @@ actions:
 ```
 
 A preset plays on the addressed speaker only; speakers saved with it are not
-joined. If the speaker hasn't started a few seconds after the play command, a
-play command follows (the speaker acknowledges preset play even when it
-starts nothing).
+joined by the play command. The integration links them itself after the
+preset starts: it waits for the speaker to hold a session, links each saved
+speaker that is set up here, sets each to the leader's current volume, and
+restores the preset's shuffle and repeat. Speakers that hold a session of
+their own (Spotify Connect, AirPlay) or follow another leader are left alone,
+and a failed step is only logged at debug level. If the speaker hasn't started
+a few seconds after the play command, a play command follows (the speaker
+acknowledges preset play even when it starts nothing), and the group is not
+restored. A preset played with its own button on the speaker needs none of
+this: the speaker links the saved speakers itself.
 
 #### Saving a favourite from Home Assistant
 
@@ -751,11 +762,14 @@ target:
 - **The first preset** on a speaker has to be saved from its button; the
   speaker refuses writes to an empty store. A speaker without preset buttons
   can therefore never hold presets. Presets can only hold Spotify.
-- **Linked speakers on a preset are information only.** Playing a preset
-  does not group the speakers saved with it; group playback is left to
-  something like Music Assistant.
-- **Members show as idle.** A linked member plays the leader's stream, but
-  its own media player still shows idle; look at the leader for what plays.
+- **Preset volume is not the app's.** The integration links the speakers
+  saved with a preset when it plays, but it does not reproduce the per-preset
+  volume attenuation the Play-Fi app applies; every linked speaker is set to
+  the leader's current volume.
+- **Members show the leader's now-playing.** A linked member plays the
+  leader's stream and its own announce carries no track data, so the member's
+  media player shows the leader's track, artist, album, cover and state when
+  the leader is set up here. Its volume and mute stay its own.
 - **Zones**, **input switching** and **EQ** have no usable local API, so they
   are not supported.
 - **Shuffle and repeat** for Spotify Connect and other Play-Fi services only

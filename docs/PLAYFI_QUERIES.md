@@ -59,9 +59,9 @@ Treat every **Ack** row as a possible write.
 | 32 | `remotelink` | Write | Link a member to the playing leader. See [Live multiroom link](#live-multiroom-link). |
 | 33 | `remoteunlink` | Write | Unlink a member from its leader. |
 | 23 | `change_name` | Write | Rename the speaker. See [Identity and network](#identity-and-network). |
-| 31 | `transport` | Write | Transport control. `<transport>` takes `0` shuffle-on, `1` shuffle-off, `2` repeat-on, `3` repeat-off, `4` previous, `5` next, `6` play, `7` pause. |
+| 31 | `transport` | Write | Transport control. `<transport>` takes `0` shuffle-on, `1` shuffle-off, `2` repeat-on, `3` repeat-off, `4` previous, `5` next, `6` play, `7` pause. The toggles (0 to 3) are `denied` on a speaker with no session (query 1 `available`). Two commands sent back to back lose the second: send them about 0.5 s apart (verified on an MR3). |
 | 37 | `headfi` | Read | Headphone/line input. See [Audio settings](#audio-settings). |
-| 56 | `remote_volumes_request` | Write | Remote volume. `<remotevolumes>` carries `<deviceids>`, `<volumes>` and `<internalvolumes>`, each a colon-separated list. A volume of `255` mutes. The integration implements this but does not call it; master volume goes through Cast or UPnP. |
+| 56 | `remote_volumes_request` | Write | Remote volume. `<remotevolumes>` carries `<deviceids>`, `<volumes>` and `<internalvolumes>`, each a colon-separated list. A volume of `255` mutes. The integration sends it to a live-group member itself (the member's host and id) when a preset group is restored and when the member's volume is changed from Home Assistant; master volume otherwise goes through Cast or UPnP. |
 | 60 | `presetmanagement` | Read | Preset store. See [Presets](#presets). |
 | 61 | `presetmanagement` | Write | Save, update or delete a preset. See [Presets](#presets). |
 | 66 | `presetindexplay` | Write | Play a preset. See [Presets](#presets). |
@@ -86,7 +86,7 @@ ids that do not exist. **Playing the preset with 66 ignores both lists**: they
 are stored metadata, not a group.
 
 The UPnP `ListPresets` and `SelectPreset` actions are reported to return 501 (see
-[PROTOCOL.md](PROTOCOL.md)). This has not been reproduced in the repository's tests, so treat it as unverified. The integration does not use them; query 60 and 66 are the local route to presets.
+[PROTOCOL.md](PROTOCOL.md)). This has not been reproduced in the repository's tests, so treat it as unverified. The integration does not send them back; it reads the preset with query 60 and plays it with 66.
 
 ## Grouping and multichannel
 
@@ -223,8 +223,32 @@ TAW6505 members. Further observations:
 The only network query that starts a preset is 66, and it plays on the local
 speaker only; it does not use the preset's `linkeddeviceids` (see above). The
 multiroom preset start that the physical favourite button performs is a
-speaker-internal action, not a `<query>`. No network-triggered way to start a
-preset with its linked members was found.
+speaker-internal action, not a `<query>`. No single query starts a preset with
+its linked members; the integration composes the group from 66, 1, 32, 56 and
+31 instead (see below).
+
+### Starting a preset group from the network
+
+The group a physical favourite button forms can be reproduced with the queries
+the integration already uses, in this order:
+
+1. 66 starts the preset on the addressed speaker.
+2. 1 is polled until it reports `paired`, so the speaker holds a session a
+   link can attach to.
+3. 32 (`remotelink`, member id inside `<remotelink>`) is sent to that speaker
+   for each stored `linkeddeviceids` entry that is set up and not already in a
+   session or another group.
+4. 56 (`remotevolumes`) is sent to each member itself to set its volume; the
+   preset's `devicevolumes` are on the `primaryvolume` scale and their mapping
+   to a 56 level is not established, so the leader's announced `<volume>` is
+   used. `<volumes>` sets the level and `<internalvolumes>` sets `<vi>`; these
+   units report `<volume>` capped at 30 above that level, so a value taken from
+   `<volume>` never overshoots.
+5. 31 (shuffle on/off, repeat on/off) applies the stored `shufflemode` and
+   `repeatmode`, about 0.5 s apart: two back-to-back transport commands lose
+   the second.
+
+This is a composition of documented queries, not one the speaker offers.
 
 ### Reading the live group
 

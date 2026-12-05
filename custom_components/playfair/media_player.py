@@ -73,6 +73,7 @@ from .playfi_client import (
     async_save_preset,
     async_send_group,
     async_send_transport,
+    async_send_volume,
 )
 from .preset_sync import async_copy_presets
 from .spotify_context import SpotifyItem, now_playing, spotify_entities, spotify_uri
@@ -126,6 +127,18 @@ SESSION_FEATURES = (
 # when the speaker was still in another session). If the speaker has not
 # started a session this long after it, a play command is sent.
 PRESET_START_CHECK = 3.0
+# Query 66 starts a preset on this speaker only; the preset's linked speakers
+# are stored metadata. After the play command, wait this long for the speaker
+# to report a session before trying to link them (query 32).
+PRESET_GROUP_TIMEOUT = 15.0
+# A little extra time after the play command before the first link attempt, so
+# the leader has a session to link to.
+PRESET_GROUP_SETTLE = 2.0
+# Two transport commands sent back to back are denied: the speaker drops the
+# second of a pair (seen on hardware, repeat denied 3/3 at 0 s and granted 3/3
+# at 0.5 s, once the speaker had cooled down from a burst of probes). The gap
+# between the shuffle and repeat commands has to clear that.
+PRESET_TRANSPORT_GAP = 0.5
 # Presets stored on the speaker (Play-Fi query 60), played with query 66.
 MEDIA_TYPE_PRESET = "preset"
 PRESET_URI_PREFIX = f"{DOMAIN}://preset/"
@@ -449,6 +462,13 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
             return CAST_STATES.get(data.cast.player_state or "", MediaPlayerState.IDLE)
         if (pf := self._playfi) is not None:
             return MediaPlayerState.PLAYING if pf.playing else MediaPlayerState.PAUSED
+        if (leader := self._leader_state) is not None:
+            # A live-group member inherits the leader's playback state: its own
+            # announce names the leader but carries no metadata.
+            if leader.playing:
+                return MediaPlayerState.PLAYING
+            if leader.pstate == playfi.PSTATE_PAUSED:
+                return MediaPlayerState.PAUSED
         if self._airplay_active:
             return MediaPlayerState.ON
         return UPNP_STATES.get(data.upnp.transport_state, MediaPlayerState.IDLE)
@@ -463,7 +483,9 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @property
     def _session_features(self) -> MediaPlayerEntityFeature:
-        if (pf := self._playfi) is not None:
+        # A live-group member's own announce carries no controls; the leader's
+        # does, and the commands are routed to the leader, so use its announce.
+        if (pf := self._transport_state) is not None:
             # The speaker accepts play/pause/skip for its own sessions over
             # Play-Fi; expose what its transport controls advertise.
             # Verified sources keep the controls unless the speaker disables
@@ -568,6 +590,10 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
             return "Spotify Connect"
         if self._playfi is not None:
             return self._playfi_source
+        if (leader := self._leader_state) is not None and (
+            name := playfi.source_name(leader.source)
+        ):
+            return name
         if self._airplay_active:
             return "AirPlay"
         if self.state == MediaPlayerState.IDLE:
@@ -584,6 +610,12 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
     def app_name(self) -> str | None:
         if (pf := self._playfi) is not None and pf.source != PLAYFI_AIRPLAY:
             return "Spotify" if pf.source == PLAYFI_SPOTIFY else self.source
+        if (
+            (leader := self._leader_state) is not None
+            and leader.source != PLAYFI_AIRPLAY
+            and playfi.source_name(leader.source)
+        ):
+            return "Spotify" if leader.source == PLAYFI_SPOTIFY else self.source
         if self._airplay_active:
             return "AirPlay"
         return self.coordinator.data.cast.app_name if self._cast_active else None
@@ -613,6 +645,8 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
             if playfi.is_line_in_share(pf):
                 return playfi.LINE_IN
             return pf.track or pf.station
+        if (leader := self._leader_state) is not None:
+            return leader.track or leader.station
         return self._track.title
 
     @property
@@ -624,6 +658,8 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
             return data.cast.artist
         if (pf := self._playfi) is not None:
             return pf.artist
+        if (leader := self._leader_state) is not None:
+            return leader.artist
         return self._track.artist
 
     @property
@@ -635,6 +671,8 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
             return data.cast.album
         if (pf := self._playfi) is not None:
             return pf.album
+        if (leader := self._leader_state) is not None:
+            return leader.album
         return self._track.album
 
     @property
@@ -658,6 +696,15 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
             if pf.source == PLAYFI_AIRPLAY and not pf.image_url:
                 return playfi.airplay_image_url(pf, host, PLAYFI_IMAGE_PORT)
             return playfi.resolve_image_url(pf.image_url, host, PLAYFI_IMAGE_PORT)
+        if (leader_rt := self._member_leader) is not None:
+            leader = self._announce(leader_rt)
+            host = leader_rt.speaker.host
+            if leader is not None:
+                if leader.source == PLAYFI_AIRPLAY and not leader.image_url:
+                    return playfi.airplay_image_url(leader, host, PLAYFI_IMAGE_PORT)
+                return playfi.resolve_image_url(
+                    leader.image_url, host, PLAYFI_IMAGE_PORT
+                )
         return self._track.image_url
 
     @property
@@ -672,13 +719,18 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
             return await super().async_get_media_image()
         if (url := self.media_image_url) is None:
             return None, None
-        if (pf := self._playfi) is not None and pf.source == PLAYFI_AIRPLAY:
+        # A member's cover belongs to the leader, and the guarded fetch only
+        # trusts the speaker's own host or a public address. Fetch through the
+        # leader's client so its host is the one being checked.
+        owner = self._member_leader or self._rt
+        state = self._announce(owner)
+        if state is not None and state.source == PLAYFI_AIRPLAY:
             # Home Assistant caches by URL, so fetching before the speaker has
             # swapped its picture would keep the last track's for this one.
-            elapsed = time.monotonic() - self.coordinator.playfi_track_changed
+            elapsed = time.monotonic() - owner.coordinator.playfi_track_changed
             if elapsed < AIRPLAY_ART_SETTLE:
                 await asyncio.sleep(AIRPLAY_ART_SETTLE - elapsed)
-        return await self._rt.speaker.async_get_image(url) or (None, None)
+        return await owner.speaker.async_get_image(url) or (None, None)
 
     @property
     def media_duration(self) -> int | None:
@@ -717,7 +769,7 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @property
     def shuffle(self) -> bool | None:
-        if (pf := self._playfi) is not None:
+        if (pf := self._transport_state) is not None:
             name = self._playfi_control(pf, "SHUFFLE")
             return pf.selected.get(name, False) if name else None
         mode = PLAY_MODES.get(self.coordinator.data.upnp.play_mode or "")
@@ -727,7 +779,7 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @property
     def repeat(self) -> RepeatMode | None:
-        if (pf := self._playfi) is not None:
+        if (pf := self._transport_state) is not None:
             name = self._playfi_control(pf, "REPEAT")
             if name is None:
                 return None
@@ -790,8 +842,10 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @_command
     async def async_media_play(self) -> None:
-        if self._playfi is not None:
-            await async_send_transport(self._rt.speaker.host, playfi.TRANSPORT_PLAY)
+        if self._playfi is not None or self._member_leader is not None:
+            await async_send_transport(
+                self._transport_rt.speaker.host, playfi.TRANSPORT_PLAY
+            )
             return
         if self._spotify is not None:
             await self._spotify_call("media_play")
@@ -803,8 +857,10 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @_command
     async def async_media_pause(self) -> None:
-        if self._playfi is not None:
-            await async_send_transport(self._rt.speaker.host, playfi.TRANSPORT_PAUSE)
+        if self._playfi is not None or self._member_leader is not None:
+            await async_send_transport(
+                self._transport_rt.speaker.host, playfi.TRANSPORT_PAUSE
+            )
             return
         if self._spotify is not None:
             await self._spotify_call("media_pause")
@@ -826,8 +882,10 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @_command
     async def async_media_next_track(self) -> None:
-        if self._playfi is not None:
-            await async_send_transport(self._rt.speaker.host, playfi.TRANSPORT_NEXT)
+        if self._playfi is not None or self._member_leader is not None:
+            await async_send_transport(
+                self._transport_rt.speaker.host, playfi.TRANSPORT_NEXT
+            )
             return
         if self._spotify is not None:
             await self._spotify_call("media_next_track")
@@ -839,9 +897,9 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @_command
     async def async_media_previous_track(self) -> None:
-        if self._playfi is not None:
+        if self._playfi is not None or self._member_leader is not None:
             await async_send_transport(
-                self._rt.speaker.host, playfi.TRANSPORT_PREVIOUS
+                self._transport_rt.speaker.host, playfi.TRANSPORT_PREVIOUS
             )
             return
         if self._spotify is not None:
@@ -866,6 +924,28 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
     async def async_set_volume_level(self, volume: float) -> None:
         if self._rt.cast is not None and await self._rt.cast.async_set_volume(volume):
             return
+        if self._member_leader is not None:
+            # A live-group member's UPnP volume is per-session and can be
+            # ignored; query 56 to the member itself is the verified route.
+            level = round(volume * 100)
+            own_id = self._group_id(self._rt)
+            internal = level
+            if (
+                (pf := self.coordinator.data.playfi) is not None
+                and pf.volume_internal is not None
+            ):
+                internal = pf.volume_internal
+            try:
+                await async_send_volume(
+                    self._rt.speaker.host, own_id, level, internal
+                )
+                return
+            except PlayFiError:
+                _LOGGER.debug(
+                    "%s: query 56 failed, falling back to UPnP",
+                    self._label,
+                    exc_info=True,
+                )
         await self._rt.speaker.async_set_volume(round(volume * 100))
 
     @_command
@@ -876,22 +956,22 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @_command
     async def async_set_shuffle(self, shuffle: bool) -> None:
-        if self._playfi is not None:
+        if self._playfi is not None or self._member_leader is not None:
             code = playfi.TRANSPORT_SHUFFLE_ON if shuffle else playfi.TRANSPORT_SHUFFLE_OFF
-            await async_send_transport(self._rt.speaker.host, code)
+            await async_send_transport(self._transport_rt.speaker.host, code)
             return
         await self._set_play_mode(shuffle, self.repeat or RepeatMode.OFF)
 
     @_command
     async def async_set_repeat(self, repeat: RepeatMode) -> None:
-        if self._playfi is not None:
+        if self._playfi is not None or self._member_leader is not None:
             # Play-Fi has only repeat on and off; repeat one turns it on.
             code = (
                 playfi.TRANSPORT_REPEAT_OFF
                 if repeat == RepeatMode.OFF
                 else playfi.TRANSPORT_REPEAT_ON
             )
-            await async_send_transport(self._rt.speaker.host, code)
+            await async_send_transport(self._transport_rt.speaker.host, code)
             return
         await self._set_play_mode(bool(self.shuffle), repeat)
 
@@ -917,16 +997,152 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
         self.coordinator.async_expect_preset(preset)
         await async_play_preset(host, preset.position)
         self._entry.async_create_background_task(
-            self.hass, self._ensure_preset_started(host), f"{DOMAIN}_preset_start"
+            self.hass,
+            self._ensure_preset_started(host, preset),
+            f"{DOMAIN}_preset_start",
         )
 
-    async def _ensure_preset_started(self, host: str) -> None:
+    async def _ensure_preset_started(self, host: str, preset: Preset) -> None:
         await asyncio.sleep(PRESET_START_CHECK)
         try:
             if await async_get_session_state(host) == "available":
                 await async_send_transport(host, playfi.TRANSPORT_PLAY)
         except PlayFiError:
             _LOGGER.debug("Preset start check failed", exc_info=True)
+        await self._restore_preset_group(host, preset)
+
+    async def _restore_preset_group(self, host: str, preset: Preset) -> None:
+        """Link the speakers stored with a preset and restore its play mode.
+
+        Query 66 starts the preset on this speaker only; the preset's
+        ``linkeddeviceids`` and ``devicevolumes`` are stored metadata and are
+        not acted on. A physical preset button links them itself, so do the
+        same here: wait for the session, link each stored speaker, set it to
+        the leader's level, then apply the stored shuffle and repeat.
+
+        Everything is best-effort. A speaker that already leads a session or
+        follows another leader is left alone, and a failed link or volume does
+        not fail the preset itself.
+        """
+        own_id = self._group_id(self._rt)
+        links = [
+            device_id
+            for device_id in dict.fromkeys(preset.linked_device_ids)
+            if device_id != own_id
+        ]
+        if not links and preset.shuffle is None and preset.repeat is None:
+            return
+        if not await self._wait_for_preset_session(host):
+            _LOGGER.debug(
+                "%s: preset %s did not start a session; not restoring its group",
+                self._label,
+                preset.slot,
+            )
+            return
+        leader = self._announce(self._rt)
+        # announced_volume() unwraps the mute sentinel to the level the speaker
+        # keeps; sending 255 would mute the member instead of aligning it.
+        level = announced_volume(leader)[0] if leader is not None else None
+        for device_id in links:
+            member = self._speaker_by_id(device_id)
+            if member is None:
+                _LOGGER.debug(
+                    "%s: preset %s names %s, which is not a loaded Play-Fi speaker",
+                    self._label,
+                    preset.slot,
+                    device_id,
+                )
+                continue
+            announce = self._announce(member)
+            if announce is not None and announce.linked not in (None, own_id):
+                # Already in another live group; do not take it over.
+                continue
+            if announce is not None and announce.paired and not announce.linked:
+                # Holds a session of its own; the group would interrupt it.
+                continue
+            if announce is None or announce.linked != own_id:
+                try:
+                    await async_remote_link(host, device_id)
+                except PlayFiError as err:
+                    _LOGGER.debug(
+                        "%s: could not link %s for preset %s: %s",
+                        self._label,
+                        device_id,
+                        preset.slot,
+                        err,
+                    )
+                    continue
+            if level is not None:
+                # Query 56 is verified for a speaker setting its own level
+                # (PROBES 2026-11-18), so send it to the member itself rather
+                # than to the leader for a peer it may not have linked yet.
+                internal = (
+                    announce.volume_internal
+                    if announce is not None and announce.volume_internal is not None
+                    else level
+                )
+                try:
+                    await async_send_volume(
+                        member.speaker.host, device_id, level, internal
+                    )
+                except PlayFiError:
+                    _LOGGER.debug(
+                        "%s: could not set the volume of %s",
+                        self._label,
+                        device_id,
+                        exc_info=True,
+                    )
+        if preset.shuffle is not None:
+            await self._preset_transport(
+                host,
+                playfi.TRANSPORT_SHUFFLE_ON
+                if preset.shuffle
+                else playfi.TRANSPORT_SHUFFLE_OFF,
+            )
+        if preset.repeat is not None:
+            if preset.shuffle is not None:
+                # The speaker denies the second of two back-to-back transport
+                # commands, so the repeat would otherwise be lost.
+                await asyncio.sleep(PRESET_TRANSPORT_GAP)
+            await self._preset_transport(
+                host,
+                playfi.TRANSPORT_REPEAT_ON
+                if preset.repeat
+                else playfi.TRANSPORT_REPEAT_OFF,
+            )
+
+    async def _wait_for_preset_session(self, host: str) -> bool:
+        """Wait until the speaker holds a session that a link can attach to."""
+        deadline = time.monotonic() + PRESET_GROUP_TIMEOUT
+        while time.monotonic() < deadline:
+            try:
+                if await async_get_session_state(host) == "paired":
+                    await asyncio.sleep(PRESET_GROUP_SETTLE)
+                    return True
+            except PlayFiError:
+                return False
+            await asyncio.sleep(1.0)
+        return False
+
+    async def _preset_transport(self, host: str, code: int) -> None:
+        """Send one transport toggle, retrying once if the speaker denies it.
+
+        The speaker occasionally denies a toggle while it is still settling
+        into the new session (seen on hardware as repeat denied in all three
+        tries of one run, then granted every time once the group had formed).
+        """
+        for attempt in range(2):
+            try:
+                await async_send_transport(host, code)
+                return
+            except PlayFiError:
+                if attempt:
+                    _LOGGER.debug(
+                        "%s: preset transport %s failed twice", self._label, code,
+                        exc_info=True,
+                    )
+                    return
+                await asyncio.sleep(PRESET_TRANSPORT_GAP)
 
     # ---- preset writes (Play-Fi query 61) -----------------------------------
 
@@ -1058,6 +1274,42 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
         it in its old group forever; past ALIVE_WINDOW it no longer counts.
         """
         return rt.coordinator.live_playfi
+
+    @property
+    def _member_leader(self) -> PlayfairRuntimeData | None:
+        """The loaded leader of the live group this speaker is a member of.
+
+        A member's own announce carries the leader's Play-Fi id in
+        ``<linked>`` but no track data. When the leader is loaded, its announce
+        is used to show what the group plays on the member entity.
+        """
+        pf = self._announce(self._rt)
+        if pf is None or not pf.linked:
+            return None
+        leader = self._speaker_by_id(pf.linked)
+        return leader if leader is not None and leader is not self._rt else None
+
+    @property
+    def _leader_state(self) -> PlayFiState | None:
+        """The leader's live announce, when this speaker follows it."""
+        leader = self._member_leader
+        return self._announce(leader) if leader is not None else None
+
+    @property
+    def _transport_rt(self) -> PlayfairRuntimeData:
+        """The speaker a transport command has to go to.
+
+        A live-group member refuses play, next and previous (``denied``) and
+        accepts pause without acting on it, because the session belongs to the
+        leader. Sending the command to the leader controls the whole group, so
+        a member's transport is routed there. Volume and mute stay local.
+        """
+        return self._member_leader or self._rt
+
+    @property
+    def _transport_state(self) -> PlayFiState | None:
+        """The announce that carries the transport controls for this speaker."""
+        return self._leader_state or self._playfi
 
     def _speaker_by_id(self, device_id: str) -> PlayfairRuntimeData | None:
         return next(
