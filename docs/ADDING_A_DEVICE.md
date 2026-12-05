@@ -47,7 +47,7 @@ MAC addresses and IPs first (use the `192.0.2.0/24` documentation range).
 
 ## 4. Verify the features
 
-Go through the features table at the top of the README for each source the
+Go through the [features table](NOW_PLAYING.md) for each source the
 device supports, and note which work, which don't and which don't apply. The
 integration's [Play-Fi query reference](PLAYFI_QUERIES.md) lists which control
 queries are verified safe; don't send any other query to a new device, since
