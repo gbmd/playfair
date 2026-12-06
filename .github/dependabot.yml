@@ -1,0 +1,21 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      # Pinned to the Home Assistant minimum version in hacs.json; move it
+      # together with that version, by hand.
+      - dependency-name: pytest-homeassistant-custom-component
+    groups:
+      test-tools:
+        patterns: ["*"]
