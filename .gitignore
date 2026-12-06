@@ -4,6 +4,4 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .coverage
-
-# Local probe notes and capture artifacts (never commit)
-docs/.internal/
+.DS_Store
