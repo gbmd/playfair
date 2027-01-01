@@ -37,7 +37,7 @@ join** limits it to groups that hold one of the chosen speakers; left empty,
 the speaker joins the biggest playing group whose music members can follow
 (not Chromecast or AirPlay). Volume 0 is ignored for the first 10 seconds
 after the speaker starts playing, because a speaker near 0 can briefly report
-0 while a stream starts. Needs a version after 0.9.20; the options for the
+0 while a stream starts. Needs 0.9.21 or later; the options for the
 volume after joining and leaving are gone, as Playfair now takes care of both.
 
 File: [`blueprints/automation/playfair/volume_buttons_join_playfi_group.yaml`](../blueprints/automation/playfair/volume_buttons_join_playfi_group.yaml)
