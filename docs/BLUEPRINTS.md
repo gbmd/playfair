@@ -25,19 +25,19 @@ File: [`blueprints/automation/playfair/volume_buttons_join_music_assistant_group
 [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fgbmd%2Fplayfair%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fplayfair%2Fvolume_buttons_join_playfi_group.yaml)
 
 The same gestures without Music Assistant, on a [live group](GROUPS.md#live-groups):
-while a speaker leads a playing group (Spotify Connect, a favourite, or a
-Play-Fi app service such as TuneIn), press **volume up** on an idle speaker
-and it is linked to that leader with `media_player.join`, at the group's
-volume. Turn a member **all the way down** and `media_player.unjoin` takes it
-out; its volume goes back to the leader's. The leader itself never leaves
-this way, because unjoining the leader unlinks every member.
+while another speaker plays (Spotify Connect, a favourite, or a Play-Fi app
+service such as TuneIn), press **volume up** on an idle speaker and it joins,
+as loud as the others. Turn a speaker **all the way down** and it leaves, also
+the one the music was started on; the others play on, and its volume from
+before comes back later. See [Leaving a group](GROUPS.md#leaving-a-group).
 
 Create one automation per speaker and pick its Playfair media player. For a
 stereo pair, add the other half as a partner in both automations. **Groups to
 join** limits it to groups that hold one of the chosen speakers; left empty,
 the speaker joins the biggest playing group whose music members can follow
 (not Chromecast or AirPlay). Volume 0 is ignored for the first 10 seconds
-after the leader starts playing, because a speaker near 0 can briefly report
-0 while a stream starts.
+after the speaker starts playing, because a speaker near 0 can briefly report
+0 while a stream starts. Needs a version after 0.9.20; the options for the
+volume after joining and leaving are gone, as Playfair now takes care of both.
 
 File: [`blueprints/automation/playfair/volume_buttons_join_playfi_group.yaml`](../blueprints/automation/playfair/volume_buttons_join_playfi_group.yaml)

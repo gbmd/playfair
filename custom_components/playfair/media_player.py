@@ -15,6 +15,7 @@ from typing import Any, Concatenate
 import voluptuous as vol
 from homeassistant.components import media_source
 from homeassistant.components.media_player import (
+    ATTR_MEDIA_ANNOUNCE,
     BrowseMedia,
     MediaClass,
     MediaPlayerDeviceClass,
@@ -27,6 +28,7 @@ from homeassistant.components.media_player import (
 )
 from homeassistant.const import EVENT_STATE_CHANGED
 from homeassistant.core import (
+    Context,
     Event,
     EventStateChangedData,
     HomeAssistant,
@@ -40,6 +42,7 @@ from homeassistant.helpers import entity_platform
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.restore_state import RestoredExtraData, RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 from pychromecast.error import PyChromecastError
@@ -53,6 +56,7 @@ from .coordinator import (
     PlayfairRuntimeData,
     loaded_speakers,
 )
+from .live_group import group_of
 from .playfi import (
     PLAYFI_AIRPLAY,
     PLAYFI_SOURCE_NAMES,
@@ -334,7 +338,9 @@ def _playfi_id(udn: str) -> str:
     return udn.rsplit("-", 1)[-1].lower()
 
 
-class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEntity):
+class PlayfairMediaPlayer(
+    CoordinatorEntity[PlayfairCoordinator], MediaPlayerEntity, RestoreEntity
+):
     """A Play-Fi speaker."""
 
     _attr_has_entity_name = True
@@ -368,7 +374,10 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
+        if (stored := await self.async_get_last_extra_data()) is not None:
+            self._rt.standby.async_load(stored.as_dict())
         self._rt.player = self
+        self._rt.standby.async_update()
 
         @callback
         def _is_spotify_event(event_data: EventStateChangedData) -> bool:
@@ -383,6 +392,29 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
                 EVENT_STATE_CHANGED, _spotify_changed, event_filter=_is_spotify_event
             )
         )
+
+    @callback
+    def async_mark_automatic(self, cause: Context | None = None) -> None:
+        """Mark the next volume change as made by Home Assistant.
+
+        Without a context it looks like a press on the speaker's own buttons,
+        which the volume-button blueprint acts on.
+        """
+        self.async_set_context(
+            Context(
+                user_id=cause.user_id if cause else None,
+                parent_id=(cause or Context()).id,
+            )
+        )
+
+    @property
+    def extra_restore_state_data(self) -> RestoredExtraData:
+        return RestoredExtraData(self._rt.standby.as_dict())
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        self._rt.standby.async_update()
+        super()._handle_coordinator_update()
 
     # ---- helpers -------------------------------------------------------------
 
@@ -523,6 +555,10 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
     @property
     def state(self) -> MediaPlayerState:
         data = self.coordinator.data
+        if self._rt.standby.off:
+            # Silent in a group that plays on. Not OFF, which would hide the
+            # volume that brings the speaker back.
+            return MediaPlayerState.IDLE
         if (spotify := self._spotify) is not None:
             return SPOTIFY_STATES[spotify.state]
         if self._cast_active:
@@ -646,6 +682,8 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @property
     def source(self) -> str | None:
+        if self._rt.standby.off:
+            return None
         data = self.coordinator.data
         if self._cast_active:
             return (
@@ -676,6 +714,8 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @property
     def app_name(self) -> str | None:
+        if self._rt.standby.off:
+            return None
         if (pf := self._playfi) is not None and pf.source != PLAYFI_AIRPLAY:
             return "Spotify" if pf.source == PLAYFI_SPOTIFY else self.source
         if (
@@ -702,6 +742,8 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @property
     def media_title(self) -> str | None:
+        if self._rt.standby.off:
+            return None
         data = self.coordinator.data
         if (spotify := self._spotify) is not None:
             return spotify.attributes.get("media_title")
@@ -719,6 +761,8 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @property
     def media_artist(self) -> str | None:
+        if self._rt.standby.off:
+            return None
         data = self.coordinator.data
         if (spotify := self._spotify) is not None:
             return spotify.attributes.get("media_artist")
@@ -732,6 +776,8 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @property
     def media_album_name(self) -> str | None:
+        if self._rt.standby.off:
+            return None
         data = self.coordinator.data
         if (spotify := self._spotify) is not None:
             return spotify.attributes.get("media_album_name")
@@ -750,6 +796,8 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
 
     @property
     def media_image_url(self) -> str | None:
+        if self._rt.standby.off:
+            return None
         data = self.coordinator.data
         if (spotify := self._spotify) is not None:
             # The Spotify entity only exposes a proxied picture path in its
@@ -875,6 +923,8 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
             # The live group's leader as an entity, on the leader and its
             # members; None when not grouped or the leader is not loaded.
             "group_leader": next(iter(self._live_group()), None),
+            # In a live group, but turned off there (volume 0).
+            "group_standby": self._rt.standby.off,
             "playfi_paired": data.playfi.paired if data.playfi else None,
             # Saved groups (as the Play-Fi app shows them), from the broadcast.
             "playfi_groups": [g.name for g in pf.groups] if (pf := data.playfi) else [],
@@ -990,8 +1040,14 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
         else:
             await self._rt.speaker.async_seek(position)
 
-    @_command
     async def async_set_volume_level(self, volume: float) -> None:
+        # In a live group, 0 switches the speaker off and more switches it on.
+        self._rt.standby.async_user_volume(volume)
+        await self.async_apply_volume(volume)
+
+    @_command
+    async def async_apply_volume(self, volume: float) -> None:
+        """Set the volume, whoever asks for it."""
         if self._rt.cast is not None and await self._rt.cast.async_set_volume(volume):
             return
         if self._member_leader is not None:
@@ -1062,6 +1118,8 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
         preset = next((p for p in self._presets if p.label == source), None)
         if preset is None:
             raise HomeAssistantError(f"{self._label}: unknown preset {source!r}")
+        if self._rt.standby.off:
+            await self._rt.standby.async_switch_on()
         await self._play_preset(preset.slot)
 
     async def _play_preset(self, slot: int) -> None:
@@ -1140,6 +1198,9 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
         # announced_volume() unwraps the mute sentinel to the level the speaker
         # keeps; sending 255 would mute the member instead of aligning it.
         level = announced_volume(leader)[0] if leader is not None else None
+        if level == 0:
+            # Just switched on again, and not announced yet.
+            level = self._rt.standby.old_level
         for device_id in links:
             member = self._speaker_by_id(device_id)
             if member is None:
@@ -1423,46 +1484,49 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
             "media_player", DOMAIN, rt.device.udn
         )
 
-    def _live_group(self) -> list[str]:
+    def _live_group(self, *, heard: bool = False) -> list[str]:
         """The entity ids of the live group this speaker is in, leader first.
 
-        A member announces its leader's Play-Fi id in ``<linked>``; the leader
-        announces nothing, so its members are collected from their announces.
         Empty when alone, or when the leader is not a loaded speaker: HA and
         Music Assistant take the first entry for the leader, so a member must
-        never come first.
+        not come first then. ``heard`` leaves out the speakers that are off in
+        the group; a leader that is off is not first either, which is fine for
+        :meth:`async_join_players`, as it takes any speaker of the group.
         """
-        if (own_id := playfi.playfi_id(self._rt.device.udn)) is None:
-            return []
-        pf = self._announce(self._rt)
-        leader_id = (pf.linked if pf else None) or own_id
-        members = [
-            rt
-            for rt in self._loaded_speakers()
-            if (p := self._announce(rt)) is not None and p.linked == leader_id
+        return [
+            entity_id
+            for rt in group_of(self.hass, self._rt)
+            if not (heard and rt.standby.off)
+            and (entity_id := self._entity_id(rt)) is not None
         ]
-        if not members or (leader := self._speaker_by_id(leader_id)) is None:
-            return []
-        if (leader_entity := self._entity_id(leader)) is None:
-            return []
-        entity_ids = [self._entity_id(rt) for rt in members]
-        return [leader_entity, *(e for e in entity_ids if e)]
 
     @property
     def group_members(self) -> list[str] | None:
-        """The live group this speaker is in, leader first, from the broadcasts."""
+        """The speakers heard in this speaker's live group, leader first."""
         if self.hass is None or playfi.playfi_id(self._rt.device.udn) is None:
             return None
-        return self._live_group()
+        heard = self._live_group(heard=True)
+        # Off in its group, or the only one heard, it looks like on its own.
+        return heard if len(heard) > 1 and self.entity_id in heard else []
 
     async def async_join_players(self, group_members: list[str]) -> None:
-        """Link speakers to this one, which leads and must be playing."""
+        """Link speakers to this one's live group, or switch them on in it.
+
+        This speaker leads, and must be playing. If it follows another one,
+        that one links them. A leader that is off in its group comes back when
+        it is listed itself.
+        """
         pf = self._announce(self._rt)
         if pf is not None and pf.linked:
-            raise ServiceValidationError(
-                f"{self._rt.device.name} is itself linked to another speaker; "
-                "join the speakers to that leader instead"
-            )
+            if (leader := self._member_leader) is None or leader.player is None:
+                raise ServiceValidationError(
+                    f"{self._rt.device.name} follows a speaker that is not "
+                    "available in Home Assistant, so nothing can join it"
+                )
+            if self._context is not None:
+                leader.player.async_set_context(self._context)
+            await leader.player.async_join_players(group_members)
+            return
         source = playfi.ungroupable_source(
             pf, airplay_active=self.coordinator.data.airplay_active
         )
@@ -1476,9 +1540,20 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
             if new := [e for e in group_members if e not in (*followers, self.entity_id)]:
                 await self.async_share_input([*followers, *new])
             return
+        own_id = playfi.playfi_id(self._rt.device.udn)
         for entity_id in dict.fromkeys(group_members):
             rt = self._speaker_runtime(entity_id)
-            if rt is self._rt:
+            announce = self._announce(rt)
+            if rt is self._rt or (
+                # Linking again would set it to this speaker's volume.
+                announce is not None
+                and announce.linked == own_id
+                and not rt.standby.leaving
+            ):
+                if rt.standby.off:
+                    if rt is not self._rt and rt.player is not None:
+                        rt.player.async_mark_automatic(self._context)
+                    await rt.standby.async_switch_on()
                 continue
             try:
                 await async_remote_link(self._rt.speaker.host, self._group_id(rt))
@@ -1487,11 +1562,15 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
                     f"{self._rt.device.name} refused to link {rt.device.name} "
                     f"({err}). The leader has to be playing first."
                 ) from err
+            rt.standby.async_joined(self._rt)
 
     async def async_unjoin_player(self) -> None:
-        """Leave the live group, or, on a leader, unlink every member."""
+        """Leave the live group; the music goes on for the others.
+
+        A member is unlinked. A leader holds the music for everyone and cannot
+        hand it over, so it only goes silent (see :mod:`.standby`).
+        """
         self._cancel_preset_followups()
-        own_id = self._group_id(self._rt)
         pf = self._announce(self._rt)
         if pf is not None and pf.linked:
             leader = self._speaker_by_id(pf.linked)
@@ -1508,23 +1587,18 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
                 else:
                     await leader.player.async_stop_sharing()
                 return
-            pairs = [(leader, own_id)]
-        elif self._share_followers(self._rt) is not None:
-            await self.async_stop_sharing()
-            return
-        else:
-            pairs = [
-                (self._rt, self._group_id(rt))
-                for rt in self._loaded_speakers()
-                if (p := self._announce(rt)) is not None and p.linked == own_id
-            ]
-        for leader, member_id in pairs:
+            member_id = self._group_id(self._rt)
             try:
                 await async_remote_unlink(leader.speaker.host, member_id)
             except PlayFiError as err:
                 raise HomeAssistantError(
                     f"{leader.device.name} refused to unlink {member_id}: {err}"
                 ) from err
+            self._rt.standby.async_left(leader)
+        elif self._share_followers(self._rt) is not None:
+            await self.async_stop_sharing()
+        elif self._rt.standby.grouped and not self._rt.standby.off:
+            await self._rt.standby.async_switch_off()
 
     async def async_playfi_debug(self, document: str) -> dict[str, Any]:
         """Send a status or group query to the speaker and return its reply."""
@@ -2089,6 +2163,14 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
     async def async_play_media(
         self, media_type: MediaType | str, media_id: str, **kwargs: Any
     ) -> None:
+        if self._rt.standby.off:
+            if kwargs.get(ATTR_MEDIA_ANNOUNCE):
+                # Nobody would hear it, and on a leader it would end the music
+                # of all the others.
+                _LOGGER.info("%s is off in its group: announcement skipped", self._label)
+                return
+            # Something new starts here, and is to be heard.
+            await self._rt.standby.async_switch_on()
         if (slot := self._preset_slot(media_type, media_id)) is not None:
             await self._play_preset(slot)
             return

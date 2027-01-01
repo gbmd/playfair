@@ -36,6 +36,7 @@ from .upnp import DeviceInfo, FirmwareInfo, PlayfairError, PlayfairSpeaker, Upnp
 
 if TYPE_CHECKING:
     from .media_player import PlayfairMediaPlayer
+    from .standby import Standby
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -102,6 +103,8 @@ class PlayfairRuntimeData:
     device: DeviceInfo
     coordinator: PlayfairCoordinator
     cast: CastBridge | None
+    # Whether the speaker is off within its live group.
+    standby: Standby
     playfi_listener: object | None = None
     # The follow-up of the last preset play (retry, group and play mode
     # restore), and a counter that moves whenever it is called off.

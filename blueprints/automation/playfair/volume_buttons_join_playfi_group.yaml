@@ -6,16 +6,15 @@ blueprint:
     Spotify Connect, a favourite or a Play-Fi app service such as TuneIn.
 
 
-    **Join:** while a Play-Fi speaker leads a playing group, press **volume
-    up** on a speaker that is idle and in no group. It is linked to that
-    leader (`media_player.join`) and, by default, set to the group's volume.
+    **Join:** while another Play-Fi speaker plays, press **volume up** on a
+    speaker that is idle and in no group. It joins (`media_player.join`) and
+    plays as loud as the others.
 
 
-    **Leave:** turn a speaker that is a member of a group **all the way down**
-    (volume 0). It leaves (`media_player.unjoin`), and its volume is set back
-    to the leader's, so the next join is not silent. The speaker that leads a
-    group never leaves this way: unjoining the leader would unlink every
-    member. Turned down, it just plays at volume 0.
+    **Leave:** turn a speaker in a group **all the way down** (volume 0). It
+    leaves (`media_player.unjoin`), and the others play on, whichever speaker
+    the music was started on. Its volume from before comes back later, so the
+    next start is not silent.
 
 
     Only presses on the speaker itself count. Volume changes made by Home
@@ -23,19 +22,18 @@ blueprint:
     plays something of its own is left alone.
 
 
-    Which group: the leader that plays something members can follow (not
-    Chromecast, not AirPlay), the biggest group first. Pick **Groups to join**
-    to only join groups that hold one of those speakers.
+    Which group: one that plays something members can follow (not Chromecast,
+    not AirPlay), the biggest first. Pick **Groups to join** to only join
+    groups that hold one of those speakers.
 
 
     Create one automation per speaker. For a stereo pair, add the other
     speaker as a partner, in both automations.
 
 
-    Needs the Playfair integration, which reads the volume from the speaker's
-    own broadcast and links speakers with Play-Fi queries 32 and 33. A member
-    takes 10 to 40 seconds to start, and shows idle while it plays; look at
-    the leader for what plays.
+    Needs Playfair with silent leaders (the `group_standby` attribute), which
+    also takes care of the volumes. A speaker takes 10 to 40 seconds to join.
+    The one the music was started on is back at once.
   domain: automation
   author: gbmd
   source_url: https://github.com/gbmd/playfair/blob/main/blueprints/automation/playfair/volume_buttons_join_playfi_group.yaml
@@ -86,26 +84,10 @@ blueprint:
           default: true
           selector:
             boolean: {}
-        match_volume:
-          name: Take the group's volume when joining
-          description: After joining, set the speaker to the median volume of the group.
-          default: true
-          selector:
-            boolean: {}
-        min_restore:
-          name: Lowest volume after leaving
-          description: After leaving, the speaker is set to the leader's volume, but never below this.
-          default: 5
-          selector:
-            number:
-              min: 1
-              max: 50
-              unit_of_measurement: "%"
-              mode: slider
         settle:
           name: Ignore volume 0 right after the music starts
           description: >-
-            Seconds the leader must have been playing before volume 0 counts.
+            Seconds the speaker must have been playing before volume 0 counts.
             When a stream starts, a speaker near 0 can briefly report 0.
           default: 10
           selector:
@@ -124,8 +106,6 @@ variables:
   leaders: !input leaders
   enable_join: !input enable_join
   enable_leave: !input enable_leave
-  match_volume: !input match_volume
-  min_restore: !input min_restore
   settle: !input settle
 
 triggers:
@@ -149,23 +129,26 @@ actions:
       my_leader: "{{ state_attr(speaker, 'group_leader') }}"
       team: "{{ ([speaker] + partners) | unique | list }}"
   - choose:
-      - alias: Volume up on an idle speaker in no group - join the playing group
+      - alias: Volume up on an idle speaker - join what plays, or come back
         conditions:
           - condition: template
             value_template: >-
               {{ enable_join
                  and new_level > old_level
-                 and my_leader is none
-                 and trigger.to_state.state not in ['playing', 'paused', 'buffering'] }}
+                 and (my_leader is none or trigger.from_state.attributes.group_standby | default(false))
+                 and trigger.from_state.state not in ['playing', 'paused', 'buffering'] }}
         sequence:
-          - alias: The leader to join
+          - alias: A speaker of the group to join (any of them will do)
             variables:
               lead: >-
                 {%- set ns = namespace(best='', score=-1) -%}
                 {%- for p in integration_entities('playfair') | select('match', 'media_player\.')
-                     if p not in team and is_state(p, 'playing') and state_attr(p, 'group_leader') in [none, p] -%}
+                     if p not in team and is_state(p, 'playing')
+                        and state_attr(p, 'left_speaker') is none
+                        and my_leader in [none, state_attr(p, 'group_leader')] -%}
                   {%- set src = state_attr(p, 'source') or '' -%}
-                  {%- set grp = ([p] + (state_attr(p, 'group_members') or [])) | unique | list -%}
+                  {%- set grp = ([p, state_attr(p, 'group_leader')] + (state_attr(p, 'group_members') or []))
+                       | reject('none') | unique | list -%}
                   {%- if not (src.startswith('Chromecast') or src == 'AirPlay')
                         and (leaders | count == 0 or grp | select('in', leaders) | list | count > 0)
                         and grp | count > ns.score -%}
@@ -174,30 +157,22 @@ actions:
                 {%- endfor -%}{{ ns.best }}
           - condition: template
             value_template: "{{ lead != '' }}"
-          - variables:
+          - alias: Partners come along, unless they play in another group
+            variables:
               joining: >-
-                {{ team | reject('in', state_attr(lead, 'group_members') or [])
-                   | select('is_state_attr', 'group_leader', none) | list }}
-              levels: >-
-                {{ ([lead] + (state_attr(lead, 'group_members') or [])) | unique
-                   | map('state_attr', 'volume_level') | reject('none') | select('gt', 0) | list }}
+                {%- set ns = namespace(list=[]) -%}
+                {%- for p in team if p not in (state_attr(lead, 'group_members') or [])
+                     and state_attr(p, 'group_leader') in [none, state_attr(lead, 'group_leader')] -%}
+                  {%- set ns.list = ns.list + [p] -%}
+                {%- endfor -%}{{ ns.list }}
+          - condition: template
+            value_template: "{{ joining | count > 0 }}"
           - action: media_player.join
             target:
               entity_id: "{{ lead }}"
             data:
               group_members: "{{ joining }}"
-          - alias: Take the group's volume
-            if:
-              - condition: template
-                value_template: "{{ match_volume and levels | count > 0 }}"
-            then:
-              - action: media_player.volume_set
-                continue_on_error: true
-                target:
-                  entity_id: "{{ joining }}"
-                data:
-                  volume_level: "{{ levels | median | round(2) }}"
-      - alias: All the way down while a member of a group - leave
+      - alias: All the way down in a group - leave
         conditions:
           - condition: template
             value_template: >-
@@ -206,21 +181,9 @@ actions:
                  and new_level <= 0
                  and old_level > 0
                  and my_leader is not none
-                 and my_leader != speaker
-                 and is_state(my_leader, 'playing')
-                 and (now() - states[my_leader].last_changed).total_seconds() >= settle }}
+                 and trigger.from_state.state == 'playing'
+                 and (now() - trigger.from_state.last_changed).total_seconds() >= settle }}
         sequence:
-          - variables:
-              leaving: "{{ team | select('is_state_attr', 'group_leader', my_leader) | list }}"
-              restore: "{{ [state_attr(my_leader, 'volume_level') | float(0.2), min_restore / 100] | max }}"
           - action: media_player.unjoin
-            continue_on_error: true
             target:
-              entity_id: "{{ leaving }}"
-          - alias: Volume back to the leader's, so the next join is audible
-            action: media_player.volume_set
-            continue_on_error: true
-            target:
-              entity_id: "{{ leaving }}"
-            data:
-              volume_level: "{{ restore }}"
+              entity_id: "{{ team | select('is_state_attr', 'group_leader', my_leader) | list }}"

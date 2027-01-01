@@ -58,6 +58,24 @@ Stop if a speaker stops answering, and do not go on until it is back.
 | 5.5 | `join` and `unjoin` a speaker during a share | The share restarts with the new list | Pass after a fix |
 | 5.6 | Play Spotify on A | Normal playback still works | Not run |
 
+## Leaving a group
+
+Not run yet; only tried with simulated speakers. Someone has to listen. Use
+three speakers: A starts the music from Spotify, B and C join it.
+
+| # | Do | Expect | Result |
+| --- | --- | --- | --- |
+| 6.1 | `unjoin` A | A is silent at once; B and C play on without a gap; A shows idle | |
+| 6.2 | `join` on B with A | A is back at once, at its old volume | |
+| 6.3 | With A off, `unjoin` C, then `join` C on B within a few seconds | C plays again, as loud as B, and still does 10 seconds later | |
+| 6.4 | With A off, move the volume slider in the Spotify app | Note whether it moves A | |
+| 6.5 | With A off, pause for 5 minutes, then play | B and C play, A stays off. Try it overnight too | |
+| 6.6 | With A off, `unjoin` B and C | The music pauses, and A's volume returns without a sound | |
+| 6.7 | Turn A and B to 0, wait 10 seconds, turn B up | The music pauses, then goes on on B only | |
+| 6.8 | With A off, end the session (play something on a phone) | Every volume is as before the group | |
+| 6.9 | With A off, restart Home Assistant | The music plays on, A still shows idle | |
+| 6.10 | With the blueprint and A and C as a pair: turn C down by its buttons, then up | Both leave, B plays on; both return | |
+
 ## After
 
 Restore volumes, sync delays and shares, delete the test groups, turn off debug

@@ -19,13 +19,9 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
-from .coordinator import (
-    PlayfairConfigEntry,
-    PlayfairCoordinator,
-    PlayfairRuntimeData,
-    loaded_speakers,
-)
-from .playfi import MAX_SYNC_DELAY, announced_volume, playfi_id
+from .coordinator import PlayfairConfigEntry, PlayfairCoordinator, PlayfairRuntimeData
+from .live_group import leader_of, level_of, members_of
+from .playfi import MAX_SYNC_DELAY
 from .playfi_client import PlayFiError, async_set_sync_delay
 
 
@@ -87,38 +83,14 @@ class PlayfairSyncDelay(CoordinatorEntity[PlayfairCoordinator], NumberEntity):
             raise HomeAssistantError(f"Could not set the sync delay: {err}") from err
 
 
-def _members(hass: HomeAssistant, leader: PlayfairRuntimeData) -> list[PlayfairRuntimeData]:
-    """The speakers that follow ``leader`` in a live group right now."""
-    leader_id = playfi_id(leader.device.udn)
-    return [
-        rt
-        for rt in loaded_speakers(hass)
-        if (state := rt.coordinator.live_playfi) is not None
-        and state.linked is not None
-        and state.linked == leader_id
-    ]
-
-
-def _leader(hass: HomeAssistant, rt: PlayfairRuntimeData) -> PlayfairRuntimeData | None:
-    """The leader of the live group ``rt`` is in, itself included."""
-    state = rt.coordinator.live_playfi
-    if state is not None and state.linked:
-        return next(
-            (
-                speaker
-                for speaker in loaded_speakers(hass)
-                if playfi_id(speaker.device.udn) == state.linked
-            ),
-            None,
-        )
-    return rt if _members(hass, rt) else None
-
-
 def _group_level(hass: HomeAssistant, leader: PlayfairRuntimeData) -> int | None:
-    """The group volume: what a speaker with a share of 100 % plays at."""
-    for rt in (leader, *_members(hass, leader)):
-        state = rt.coordinator.live_playfi
-        level = announced_volume(state)[0] if state is not None else None
+    """The group volume: what a speaker with a share of 100 % plays at.
+
+    Speakers that are off in the group do not count, unless all of them are.
+    """
+    group = (leader, *members_of(hass, leader))
+    for rt in sorted(group, key=lambda rt: rt.standby.off):
+        level = level_of(rt)
         if level is not None and rt.volume_share > 0:
             return min(100, round(level * 100 / rt.volume_share))
     return None
@@ -128,7 +100,11 @@ async def _async_apply(rt: PlayfairRuntimeData, level: float) -> None:
     """Set one speaker to its share of the group volume."""
     if rt.player is None:
         raise HomeAssistantError(f"{rt.device.name} is not available")
-    await rt.player.async_set_volume_level(round(level * rt.volume_share / 100) / 100)
+    target = round(level * rt.volume_share / 100)
+    rt.player.async_mark_automatic()
+    await rt.player.async_set_volume_level(target / 100)
+    # The speakers have about 30 steps, so 1 % is 0 too.
+    rt.standby.by_group_volume = target <= 1
 
 
 class _GroupNumber(CoordinatorEntity[PlayfairCoordinator], NumberEntity):
@@ -178,11 +154,11 @@ class PlayfairVolumeShare(_GroupNumber, RestoreNumber):
 
     async def async_set_native_value(self, value: float) -> None:
         # Read the level with the old share, so only this speaker moves.
-        leader = _leader(self.hass, self._rt)
+        leader = leader_of(self.hass, self._rt)
         level = _group_level(self.hass, leader) if leader is not None else None
         self._rt.volume_share = round(value)
         self.async_write_ha_state()
-        if level is not None:
+        if level is not None and not self._rt.standby.off:
             await _async_apply(self._rt, level)
 
 
@@ -207,16 +183,22 @@ class PlayfairGroupVolume(_GroupNumber):
 
     @property
     def native_value(self) -> int | None:
-        if not _members(self.hass, self._rt):
+        if not members_of(self.hass, self._rt):
             return None
         return _group_level(self.hass, self._rt)
 
     async def async_set_native_value(self, value: float) -> None:
-        members = _members(self.hass, self._rt)
+        members = members_of(self.hass, self._rt)
         if not members:
             raise HomeAssistantError(f"{self._rt.device.name} leads no group right now")
+        # A speaker that was switched off stays off, but one that only the
+        # group volume brought to 0 comes back with it.
         results = await asyncio.gather(
-            *(_async_apply(rt, value) for rt in (self._rt, *members)),
+            *(
+                _async_apply(rt, value)
+                for rt in (self._rt, *members)
+                if not rt.standby.off or rt.standby.by_group_volume
+            ),
             return_exceptions=True,
         )
         if errors := [str(r) for r in results if isinstance(r, Exception)]:

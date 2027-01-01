@@ -206,10 +206,13 @@ async def test_join_refuses_airplay_without_its_metadata(
     link.assert_not_called()
 
 
-async def test_join_on_a_member_is_rejected(hass: HomeAssistant, setup) -> None:  # noqa: F811
-    _other_entry(hass)
+async def test_join_on_a_member_needs_its_leader(
+    hass: HomeAssistant, setup  # noqa: F811
+) -> None:
+    """A member passes the request on, which takes a leader that is set up."""
+    _other_entry(hass)  # has no media player
     await _set_announce(hass, setup, linked=OTHER_ID)
-    with pytest.raises(ServiceValidationError, match="linked to another speaker"):
+    with pytest.raises(ServiceValidationError, match="follows a speaker"):
         await _join(hass, [OTHER_ENTITY])
 
 
@@ -229,27 +232,16 @@ async def test_unjoin_on_a_member_asks_its_leader(
     assert sent == [(OTHER_HOST, LEADER_ID)]
 
 
-async def test_unjoin_on_the_leader_unlinks_every_member(
+async def test_unjoin_on_the_leader_unlinks_nobody(
     hass: HomeAssistant, setup  # noqa: F811
 ) -> None:
+    """It goes silent instead: unlinking would end the music for everyone."""
     _other_entry(hass, linked=LEADER_ID)
-    _other_entry(
-        hass, udn="uuid:3d62cbc4-32f8-4fbc-8618-62b600000013",
-        host="192.0.2.21", object_id="third", linked=LEADER_ID,
-    )
-    _other_entry(  # linked elsewhere: left alone
-        hass, udn="uuid:3d62cbc4-32f8-4fbc-8618-62b600000014",
-        host="192.0.2.22", object_id="fourth", linked="62b6000000ff",
-    )
-    sent: list[tuple[str, str]] = []
-
-    async def unlink(host, device_id):
-        sent.append((host, device_id))
-
-    with patch(f"{MP}.async_remote_unlink", unlink):
+    await _set_announce(hass, setup, linked=None, volume=20)
+    with patch(f"{MP}.async_remote_unlink") as unlink:
         await _unjoin(hass)
-
-    assert sorted(sent) == [(HOST, OTHER_ID), (HOST, "62b600000013")]
+    unlink.assert_not_called()
+    setup.runtime_data.cast.async_set_volume.assert_awaited_once_with(0)
 
 
 async def test_group_members_lists_leader_first(
@@ -311,27 +303,6 @@ async def test_two_groups_at_once_stay_apart(
     assert _attrs(hass)["group_leader"] == "media_player.third"
 
 
-async def test_unjoin_on_one_leader_leaves_the_other_group_alone(
-    hass: HomeAssistant, setup  # noqa: F811
-) -> None:
-    _other_entry(hass, linked=LEADER_ID)
-    _other_entry(hass, udn=THIRD_UDN, host="192.0.2.21", object_id="third")
-    _other_entry(
-        hass, udn=FOURTH_UDN, host="192.0.2.22", object_id="fourth",
-        linked="62b600000013",
-    )
-    await _set_announce(hass, setup, linked=None)
-    sent: list[tuple[str, str]] = []
-
-    async def unlink(host, device_id):
-        sent.append((host, device_id))
-
-    with patch(f"{MP}.async_remote_unlink", unlink):
-        await _unjoin(hass)
-
-    assert sent == [(HOST, OTHER_ID)]
-
-
 async def test_member_gone_quiet_leaves_the_group(
     hass: HomeAssistant, setup  # noqa: F811
 ) -> None:
@@ -343,14 +314,6 @@ async def test_member_gone_quiet_leaves_the_group(
     )
     await _set_announce(hass, setup, linked=None)
     assert _attrs(hass)["group_members"] == [ENTITY_ID, OTHER_ENTITY]
-    sent: list[str] = []
-
-    async def unlink(host, device_id):
-        sent.append(device_id)
-
-    with patch(f"{MP}.async_remote_unlink", unlink):
-        await _unjoin(hass)
-    assert sent == [OTHER_ID]
 
 
 async def test_group_ends_when_the_only_member_goes_quiet(

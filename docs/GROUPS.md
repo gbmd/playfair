@@ -16,10 +16,15 @@ data:
     - media_player.hallway
 ```
 
-`media_player.unjoin` on a member takes it out of the group; on the leader it
-unlinks every member. `group_members` lists the group, leader first, on the
-leader and on every member, and `group_leader` names the leader. Several
-groups can play at once, each with its own leader and source.
+`media_player.unjoin` takes any speaker out of the group, and the music goes on
+for the others; see [Leaving a group](#leaving-a-group) for the leader.
+`join` works on any speaker of the group: a member passes it on to its leader.
+A speaker that joins plays as loud as the others (the median, times its own
+[volume share](#group-volume)).
+
+`group_members` lists the speakers that are heard, leader first, and
+`group_leader` names the leader. Several groups can play at once, each with its
+own leader and source.
 
 The group is read from the speakers' broadcasts. A speaker that has sent
 nothing for 30 seconds, for example because it was switched off, drops out of
@@ -51,7 +56,6 @@ Music Assistant's own groups for those.
   app, so Home Assistant cannot start one by itself; only join speakers to it.
   The same goes for sharing a speaker's line-in (AUX) input: start it in the
   Play-Fi app, then join speakers to that one.
-- A speaker that is a member cannot lead; join to its leader instead.
 - Play, pause, next, previous, shuffle and repeat on a member are sent to its
   leader, which controls the whole group. The member itself refuses play, next
   and previous, and accepts pause without acting on it, because the session
@@ -60,13 +64,47 @@ Music Assistant's own groups for those.
   and cover, when the leader is set up here. Its own announce carries the
   leader's id but no track data.
 
+### Leaving a group
+
+Play-Fi cannot hand a group over: the leader holds the music, and unlinking it
+would end the music for everyone. So in a live group, **volume 0 means off**:
+
+| | Member | Leader |
+| --- | --- | --- |
+| `unjoin` | Is unlinked; joining again takes 10 to 40 seconds | Goes silent at once, and is back at once |
+| Volume 0, from Home Assistant or the buttons | Off, stays linked, is back at once | The same |
+
+A speaker that is off shows as idle, without a track, and is not listed in
+`group_members`. Its `group_standby` attribute is `true`, and `group_leader`
+still names the leader. To switch it on again, turn it up, or `join` it from
+any speaker of the group, which brings back its volume from before.
+
+- When the music ends, every speaker that was off gets its old volume back.
+- When nobody is heard any more, the music pauses. Turning a speaker that is
+  still linked up again within 10 minutes starts it again.
+- An announcement (`play_media` with `announce`) on a speaker that is off is
+  skipped: on the leader it would end the music for everyone. New music on it
+  is played, at its old volume, and replaces or ends the group's.
+- To move the music to another room, join the new room before the old one
+  leaves. Once the last speaker has left, the music is paused on the speaker it
+  was started on.
+- To end the group for everyone, use [Close zone](#close-zone).
+
+What stays visible: Spotify still names the speaker the music was started on,
+and its volume slider may still move that speaker, which switches it on again.
+The leader also has to stay powered.
+
+A [shared line-in](#share-a-line-in) is different: `unjoin` on its source ends
+the share, and volume 0 there is just a volume.
+
 ### Group volume
 
 The leader's **Group volume** number sets the whole live group at once; it is
 unavailable while the speaker leads no group. Each speaker plays at the group
 volume times its own **Group volume share** (100 % unless you change it), so a
-loud speaker can stay quieter than the rest. Changing a share moves only that
-speaker. Volume buttons on a speaker, and its own volume slider, still change
+loud speaker can stay quieter than the rest. Speakers that are off in the group
+stay off, except those the group volume itself took to 0. Changing a share moves
+only that speaker. Volume buttons on a speaker, and its own volume slider, still change
 that speaker alone.
 
 ## Share a line-in
@@ -167,6 +205,7 @@ Play-Fi app, each with its own members).
     up in Home Assistant (then only `leader_playfi_id` is known);
   - `leader_playfi_id`: the leader's Play-Fi id;
   - `members`: the members' media players, without the leader;
+  - `standby`: those of them, or the leader, that are off in the group;
   - `source`: what the leader plays, such as `Spotify Connect` or `TuneIn`;
   - `playing`: whether the leader is playing;
   - `followable`: `false` while the leader plays Chromecast or AirPlay, which

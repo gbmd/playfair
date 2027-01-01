@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
@@ -172,6 +172,9 @@ def _other_entry(
         speaker=SimpleNamespace(host=host),
         device=SimpleNamespace(udn=udn, name="Other", vendor="LOEWE", model="MR3_GC"),
         cancel_preset_followup=lambda: 0,
+        player=None,
+        volume_share=100,
+        standby=MagicMock(off=False, audible=True, leaving=False, joining=None),
         coordinator=_FakeCoordinator(
             data=SimpleNamespace(playfi=playfi_state),
             playfi_seen=time.monotonic() if playfi_seen is None else playfi_seen,

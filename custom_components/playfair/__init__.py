@@ -25,6 +25,7 @@ from .coordinator import (
 )
 from .playfi_client import PlayFiListener, async_create_listener
 from .preset_sync import async_share_presets
+from .standby import Standby
 from .devices import Support, identify
 from .upnp import UPNP_PORT, DeviceInfo, PlayfairError, PlayfairSpeaker
 
@@ -194,9 +195,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: PlayfairConfigEntry) -> 
     if listener is not None:
         entry.async_on_unload(listener.close)
 
+    standby = Standby(hass, entry)
     entry.runtime_data = PlayfairRuntimeData(
-        speaker, device, coordinator, cast, listener
+        speaker, device, coordinator, cast, standby, listener
     )
+    entry.async_on_unload(standby.async_stop)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     entry.async_on_unload(coordinator.async_drop_pending_start)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

@@ -252,6 +252,7 @@ def _speaker_view(hass: HomeAssistant, rt: PlayfairRuntimeData) -> SpeakerView:
         announce=rt.coordinator.live_playfi,
         source=state.attributes.get("source") if state else None,
         airplay_active=bool(getattr(rt.coordinator.data, "airplay_active", False)),
+        standby=rt.standby.off,
     )
 
 

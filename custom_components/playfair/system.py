@@ -32,6 +32,8 @@ class SpeakerView:
     # The coordinator's AirPlay flag, which tells AirPlay from a line-in share
     # (both announce <paired> 0.0.0.0).
     airplay_active: bool = False
+    # Linked to a live group, but turned off in it (volume 0).
+    standby: bool = False
 
 
 def _sort_key(speaker: SpeakerView) -> tuple[str, str]:
@@ -60,6 +62,8 @@ def _live_group(
         "leader": leader.entity_id if leader is not None else None,
         "leader_playfi_id": leader_id,
         "members": _entity_ids(members),
+        # Those of them, or the leader, that are turned off in the group.
+        "standby": _entity_ids(s for s in (leader, *members) if s and s.standby),
         "source": _live_source(leader, announce) if announce and leader else None,
         "playing": announce.playing if announce else None,
         "followable": (
