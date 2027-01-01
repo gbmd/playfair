@@ -57,10 +57,10 @@ Treat every **Ack** row as a possible write.
 | 12 | `group_delete` | Write | Delete a saved speaker group. See [Grouping and multichannel](#grouping-and-multichannel). |
 | 18 | `service_group_add` | Write | Save a Spotify group. |
 | 19 | `service_group_remove` | Write | Remove a Spotify group. |
-| 11 | `group_rename` | Write | Rename a saved speaker group. Not verified on Loewe yet, see [Renaming groups](#renaming-groups). |
-| 21 | `service_group_rename` | Write | Rename a Spotify group. Not verified on Loewe yet, see [Renaming groups](#renaming-groups). |
-| 17 | `remote_volume` | Write | The volume of the speaker it is sent to, 0 to 100: `<remotevolume><volume>N</volume><volumeinternal>N</volumeinternal></remotevolume>`. Used when Cast does not take the volume, before UPnP. Reported by [ha-playfi](https://github.com/ak111pro/ha-playfi), not verified on Loewe yet. |
-| 36 | `dspdelay` | Write | Extra audio delay in ms, the app's Sync Helper (0 to 1000): `<dspdelay><delayms>N</delayms></dspdelay>`. The broadcast reports it as `<additionaldspdelay>`. Reported by [ha-playfi](https://github.com/ak111pro/ha-playfi), not verified on Loewe yet. |
+| 11 | `group_rename` | Write | Rename a saved speaker group. See [Renaming groups](#renaming-groups). |
+| 21 | `service_group_rename` | Write | Rename a Spotify group. See [Renaming groups](#renaming-groups). |
+| 17 | `remote_volume` | Write | The volume of the speaker it is sent to, 0 to 100: `<remotevolume><volume>N</volume><volumeinternal>N</volumeinternal></remotevolume>`. Used when Cast does not take the volume, before UPnP. Reported by [ha-playfi](https://github.com/ak111pro/ha-playfi) and verified on a Loewe mr3. |
+| 36 | `dspdelay` | Write | Extra audio delay in ms, the app's Sync Helper (0 to 1000): `<dspdelay><delayms>N</delayms></dspdelay>`. The broadcast reports it as `<additionaldspdelay>`. Reported by [ha-playfi](https://github.com/ak111pro/ha-playfi) and verified on a Loewe mr3. |
 | 32 | `remotelink` | Write | Link a member to the playing leader. See [Live multiroom link](#live-multiroom-link). |
 | 33 | `remoteunlink` | Write | Unlink a member from its leader. |
 | 23 | `change_name` | Write | Rename the speaker. See [Identity and network](#identity-and-network). |
@@ -160,8 +160,8 @@ player) linked only the first new member in testing.
 
 ### Renaming groups
 
-Reported by [ha-playfi](https://github.com/ak111pro/ha-playfi) from captures of the Play-Fi app, and not verified on Loewe
-speakers yet:
+Reported by [ha-playfi](https://github.com/ak111pro/ha-playfi) from captures of the Play-Fi app, and verified on a Loewe mr3
+and mr1:
 
 - **Speaker group:** one 11 to one member, which passes it on. It is the
   document of 8 with the new `<name>`, the current name in `<oldname>`, and an
@@ -187,7 +187,7 @@ Each speaker replies `<add_multichannel>granted</add_multichannel>`. Removing
 the pair sends 14 with exactly the same two documents; each replies
 `<remove_multichannel>granted</remove_multichannel>`.
 
-[ha-playfi](https://github.com/ak111pro/ha-playfi) reports these two, not verified on Loewe yet:
+[ha-playfi](https://github.com/ak111pro/ha-playfi) reports these two, verified on a Loewe mr3 and mr1:
 
 - **15 renames:** one document to the left speaker, with its id in
   `<deviceid>`, the new full name in `<name>`, the current full name in
@@ -337,9 +337,22 @@ of it goes to the source speaker:
 3. To stop, 3 with `<source>remoteclose</source>`. For about 6 seconds after
    that, a new share is refused with `denied-cleanup`.
 
-This is not verified on Loewe yet. The integration sends it for `share_input`
-and `stop_sharing`, and [`scripts/probe_playfi.py`](../scripts/probe_playfi.py)
-tries it without Home Assistant.
+Verified on a Loewe mr3 sharing `AUX` to two mr1 (the replies and broadcasts; not
+by ear):
+
+- The source announces `<paired>` `888.888.888.888` and `pstate` 1, and repeats the
+  `<metadata>` of whatever it played before.
+- A follower announces the source's IP in `<paired>`, with an empty `<linked>` and
+  `pstate` 0.
+- 33 (unlink) is `granted` for a follower but does nothing. To change who plays
+  along, stop the share and start it again.
+- Right after a stop, 39 can be granted and the following 34 refused with
+  `denied-cleanup`, so the whole sequence has to be repeated.
+- Starting a share can change the followers' volumes.
+
+The integration sends this for `share_input` and `stop_sharing`, and
+[`scripts/probe_playfi.py`](../scripts/probe_playfi.py) tries it without Home
+Assistant.
 
 A speaker sharing its line-in, as the leader of a live group, announces
 `pstate` 1 (playing), status `paired` with `<paired>` `0.0.0.0` (the same value

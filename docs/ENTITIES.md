@@ -53,7 +53,7 @@ The integration also creates these entities:
   Connect detection follows the new name.
 - `number.loewe_klang_mr3_sync_delay`: extra audio delay in ms (0 to 1000), as
   the app's Sync Helper sets it. Use it when one speaker plays ahead of the
-  others. Not verified on Loewe speakers yet.
+  others.
 - `number.loewe_klang_mr3_group_volume` and
   `number.loewe_klang_mr3_group_volume_share`: see
   [Group volume](GROUPS.md#group-volume).

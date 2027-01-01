@@ -73,7 +73,8 @@ that speaker alone.
 
 `share_input` plays one speaker's line-in on others. Run it again to change the
 speakers, or with the same ones to get them back in sync. `stop_sharing` ends
-it. Not verified on Loewe speakers yet.
+it. `join` and `unjoin` work too, but restart the share. Starting a share can
+change the volume of the speakers that play along.
 
 ```yaml
 action: playfair.share_input
@@ -124,7 +125,7 @@ and `spotify_groups` attributes show which groups it holds.
 `rename_group` gives a saved group another name. Every member of a Spotify
 group should be set up in Home Assistant and online, because each one keeps the
 name itself. Speakers do not always broadcast who the members are, so a missing
-one may go unnoticed and keep the old name. Not verified on Loewe speakers yet.
+one may go unnoticed and keep the old name.
 
 ```yaml
 action: playfair.rename_group
@@ -274,8 +275,7 @@ speakers keep their own players; use those to join or group.
 
 `rename_stereo_pair` (with a `name`), `swap_stereo_pair` and
 `remove_stereo_pair` can target the pair or one of its speakers;
-`remove_stereo_pair` then needs no other fields. The pair player, renaming and
-swapping are not verified on Loewe speakers yet.
+`remove_stereo_pair` then needs no other fields.
 
 Both speakers are told about the pair. If the right speaker refuses, the left
 one is taken out of the pair again and the action fails. The room name cannot

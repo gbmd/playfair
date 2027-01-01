@@ -94,8 +94,7 @@ DEBUG_QUERIES = frozenset(
     }
 )
 # Only these queries are ever sent. Every one of them is verified on hardware as
-# a pure read or as a command the integration means to send (3, 11, 15, 17, 21,
-# 34, 36, 39 and 40 so far only by the ha-playfi project on Philips devices). The disruptive
+# a pure read or as a command the integration means to send. The disruptive
 # ones (24, 28, 41-44, 57, 69, 83) must never be added here, nor 76: a bare
 # 76 was seen to flip the home theater flag between reads. 22 does disrupt
 # playback, but on purpose: it is only sent by the close_zone action.
