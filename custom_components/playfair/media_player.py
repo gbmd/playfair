@@ -657,10 +657,11 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
             return "Spotify Connect"
         if self._playfi is not None:
             return self._playfi_source
-        if (leader := self._leader_state) is not None and (
-            name := playfi.source_name(leader.source)
-        ):
-            return name
+        if (leader := self._leader_state) is not None:
+            if playfi.is_line_in_share(leader):
+                return playfi.LINE_IN
+            if name := playfi.source_name(leader.source):
+                return name
         if self._airplay_active:
             return "AirPlay"
         if self.state == MediaPlayerState.IDLE:
@@ -1471,6 +1472,10 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
                 "cannot follow. Start Spotify, a favourite or a Play-Fi app "
                 "service on it first, or use a Music Assistant group"
             )
+        if (followers := self._share_followers(self._rt)) is not None:
+            if new := [e for e in group_members if e not in (*followers, self.entity_id)]:
+                await self.async_share_input([*followers, *new])
+            return
         for entity_id in dict.fromkeys(group_members):
             rt = self._speaker_runtime(entity_id)
             if rt is self._rt:
@@ -1494,7 +1499,19 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
                 raise HomeAssistantError(
                     f"The leader {pf.linked} is not a loaded Play-Fi speaker"
                 )
+            if (followers := self._share_followers(leader)) is not None:
+                rest = [e for e in followers if e != self.entity_id]
+                if leader.player is None:
+                    raise HomeAssistantError(f"{leader.device.name} is not available")
+                if rest:
+                    await leader.player.async_share_input(rest)
+                else:
+                    await leader.player.async_stop_sharing()
+                return
             pairs = [(leader, own_id)]
+        elif self._share_followers(self._rt) is not None:
+            await self.async_stop_sharing()
+            return
         else:
             pairs = [
                 (self._rt, self._group_id(rt))
@@ -1930,34 +1947,59 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
                 pf, airplay_active=self.coordinator.data.airplay_active
             ):
                 await async_stop_sharing(host)
-            await self._open_input(host, own_id, source)
-            try:
-                for device_id in (*ids, own_id):
-                    await async_add_to_share(host, device_id)
-            except PlayFiError:
-                try:
-                    await async_stop_sharing(host)
-                except PlayFiError:
-                    _LOGGER.warning("%s: could not end a failed share", self._label)
-                raise
+            await self._start_share(host, own_id, source, ids)
         except PlayFiError as err:
             raise HomeAssistantError(
                 f"{self._rt.device.name} did not share {source}: {err}"
             ) from err
 
-    @staticmethod
-    async def _open_input(host: str, device_id: str, source: str) -> None:
-        """Open the line-in, waiting for the speaker to clean up an old share."""
+    async def _start_share(
+        self, host: str, own_id: str, source: str, ids: list[str]
+    ) -> None:
+        """Open the line-in and add the speakers.
+
+        While the speaker still cleans up an old share, it refuses either step
+        with "denied-cleanup"; the whole sequence is then sent again.
+        """
         waited = 0.0
         while True:
             try:
-                await async_open_input(host, device_id, source)
+                await async_open_input(host, own_id, source)
+                for device_id in (*ids, own_id):
+                    await async_add_to_share(host, device_id)
                 return
-            except PlayFiDenied as err:
-                if err.result != "denied-cleanup" or waited >= SHARE_CLEANUP_TIMEOUT:
+            except PlayFiError as err:
+                if (
+                    not isinstance(err, PlayFiDenied)
+                    or err.result != "denied-cleanup"
+                    or waited >= SHARE_CLEANUP_TIMEOUT
+                ):
+                    try:
+                        await async_stop_sharing(host)
+                    except PlayFiError:
+                        _LOGGER.warning("%s: could not end a failed share", self._label)
                     raise
             await asyncio.sleep(SHARE_CLEANUP_RETRY)
             waited += SHARE_CLEANUP_RETRY
+
+    def _share_followers(self, leader: PlayfairRuntimeData) -> list[str] | None:
+        """Who plays ``leader``'s line-in, or None if it shares none.
+
+        Only for a share started with queries 39 and 34: its followers cannot
+        be linked or unlinked (33 is granted without effect), so a change
+        needs a new share.
+        """
+        pf = self._announce(leader)
+        if pf is None or pf.paired != playfi.PAIRED_LINE_IN:
+            return None
+        leader_id = playfi.playfi_id(leader.device.udn)
+        return [
+            entity_id
+            for rt in self._loaded_speakers()
+            if (p := self._announce(rt)) is not None
+            and p.linked == leader_id
+            and (entity_id := self._entity_id(rt)) is not None
+        ]
 
     async def async_stop_sharing(self) -> None:
         """Stop sharing this speaker's line-in."""

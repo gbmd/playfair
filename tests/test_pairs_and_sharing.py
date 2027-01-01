@@ -292,9 +292,29 @@ async def test_sharing_again_ends_the_running_share(
 ) -> None:
     log, errors = share
     await _push(hass, HOST, pstate=1, paired="0.0.0.0")
+    # As seen live: 39 is granted during the cleanup, and 34 is refused.
     errors["open"] = [PlayFiDenied("denied-cleanup")]
+    errors["add"] = [PlayFiDenied("denied-cleanup")]
     await _call(hass, "share_input", members=[OTHER_ENTITY])
-    assert log == [("stop", HOST), STARTED[0], *STARTED]
+    assert log == [("stop", HOST), STARTED[0], *STARTED[:2], *STARTED]
+
+
+async def test_unjoin_and_join_change_the_share(
+    hass: HomeAssistant, two_speakers, share  # noqa: F811
+) -> None:
+    log, _ = share
+    await _push(hass, HOST, pstate=1, paired="888.888.888.888")
+    await hass.services.async_call(
+        "media_player", "join",
+        {"entity_id": ENTITY_ID, "group_members": [OTHER_ENTITY]}, blocking=True,
+    )
+    assert log == [("stop", HOST), *STARTED]
+    log.clear()
+    await _push(hass, OTHER_HOST, pstate=0, paired=HOST)
+    await hass.services.async_call(
+        "media_player", "unjoin", {"entity_id": OTHER_ENTITY}, blocking=True
+    )
+    assert log == [("stop", HOST)]
 
 
 async def test_failed_share_is_ended(
@@ -338,6 +358,7 @@ async def test_share_is_a_live_group(
     member = hass.states.get(OTHER_ENTITY)
     assert member.attributes["group_members"] == [ENTITY_ID, OTHER_ENTITY]
     assert member.state == "playing"
+    assert member.attributes["source"] == "Line in"
     await _tick(hass)
     assert hass.states.get(GROUP_VOLUME).state == "17"
 
