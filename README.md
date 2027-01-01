@@ -73,3 +73,9 @@ discovery of other brands, address changes and duplicate Cast or DLNA entries.
 
 - [lassi](https://github.com/lassihi)
 - [gbmd](https://github.com/gbmd)
+
+## License
+
+[MIT](LICENSE). Based on
+[loewe-klang-integration](https://github.com/lassihi/loewe-klang-integration) by
+Lassi Hirvonen.
