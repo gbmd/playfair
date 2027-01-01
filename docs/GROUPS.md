@@ -84,7 +84,9 @@ any speaker of the group, which brings back its volume from before.
   still linked up again within 10 minutes starts it again.
 - An announcement (`play_media` with `announce`) on a speaker that is off is
   skipped: on the leader it would end the music for everyone. New music on it
-  is played, at its old volume, and replaces or ends the group's.
+  is played, at its old volume, and replaces or ends the group's. To play a
+  favourite for the group while its leader stays off, add
+  `extra: {keep_standby: true}` to `play_media`.
 - To move the music to another room, join the new room before the old one
   leaves. Once the last speaker has left, the music is paused on the speaker it
   was started on.

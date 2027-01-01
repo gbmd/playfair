@@ -24,7 +24,7 @@ from pytest_homeassistant_custom_component.common import (
 
 from custom_components.playfair import playfi, standby
 from custom_components.playfair.const import DOMAIN
-from custom_components.playfair.playfi import PlayFiState
+from custom_components.playfair.playfi import PlayFiState, Preset
 from custom_components.playfair.playfi_client import PlayFiError
 
 from .conftest import ENTITY_ID as DESK
@@ -564,6 +564,24 @@ async def test_announcements_skip_a_speaker_that_is_off(home: Home) -> None:
     # New music is meant to be heard.
     await home.call("play_media", DESK, **media)
     play_url.assert_awaited_once()
+    assert home.log[1:] == [("volume", DESK, 20)]
+
+
+async def test_a_favourite_for_the_group_leaves_its_leader_off(
+    home: Home, playfi_control
+) -> None:
+    playfi_control.presets = [
+        Preset(slot=1, position=0, title="Morning", service="spotify_media")
+    ]
+    await home.group(KITCHEN)
+    await home.call("unjoin", DESK)
+    media = {"media_content_type": "preset", "media_content_id": "1"}
+    await home.call("play_media", DESK, extra={"keep_standby": True}, **media)
+    assert playfi_control.played == [0]
+    assert home.log == [("volume", DESK, 0)]
+    assert home.state(DESK) == "idle"
+    # Without it, the favourite is meant for this speaker too.
+    await home.call("play_media", DESK, **media)
     assert home.log[1:] == [("volume", DESK, 20)]
 
 

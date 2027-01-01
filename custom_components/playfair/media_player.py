@@ -2163,7 +2163,8 @@ class PlayfairMediaPlayer(
     async def async_play_media(
         self, media_type: MediaType | str, media_id: str, **kwargs: Any
     ) -> None:
-        if self._rt.standby.off:
+        extra = kwargs.get("extra") or {}
+        if self._rt.standby.off and not extra.get("keep_standby"):
             if kwargs.get(ATTR_MEDIA_ANNOUNCE):
                 # Nobody would hear it, and on a leader it would end the music
                 # of all the others.
@@ -2175,7 +2176,7 @@ class PlayfairMediaPlayer(
             await self._play_preset(slot)
             return
         self._cancel_preset_followups()
-        title: str | None = (kwargs.get("extra") or {}).get("title")
+        title: str | None = extra.get("title")
         mime = "audio/mpeg"
         if media_source.is_media_source_id(media_id):
             item = await media_source.async_resolve_media(
