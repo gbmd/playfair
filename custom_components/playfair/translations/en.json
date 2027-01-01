@@ -92,6 +92,12 @@
     "number": {
       "sync_delay": {
         "name": "Sync delay"
+      },
+      "volume_share": {
+        "name": "Group volume share"
+      },
+      "group_volume": {
+        "name": "Group volume"
       }
     },
     "text": {
@@ -182,11 +188,11 @@
     },
     "playfi_debug": {
       "name": "Play-Fi debug query",
-      "description": "For protocol investigation: sends one Play-Fi query to the speaker and returns its reply. Allowed: the status query (1), the group queries (8, 9, 10) and the link queries (32, 33).",
+      "description": "For protocol investigation: sends one Play-Fi query to the speaker and returns its reply. Allowed: the status query (1), the group queries (8, 9, 10), the volume query (17) and the link queries (32, 33).",
       "fields": {
         "document": {
           "name": "Document",
-          "description": "One Play-Fi API document containing a single query: 1, 8, 9, 10, 32 or 33."
+          "description": "One Play-Fi API document containing a single query: 1, 8, 9, 10, 17, 32 or 33."
         }
       }
     },
@@ -236,7 +242,7 @@
         },
         "spotify": {
           "name": "Spotify group",
-          "description": "Rename a Spotify group instead of a speaker group. Every member has to be set up here and online."
+          "description": "Rename a Spotify group instead of a speaker group. Every member should be set up here and online, or it keeps the old name."
         }
       }
     },
@@ -256,7 +262,7 @@
     },
     "remove_stereo_pair": {
       "name": "Remove stereo pair",
-      "description": "Splits a stereo pair on both speakers. Target the left speaker and give the same right speaker and room name the pair was created with.",
+      "description": "Splits a stereo pair on both speakers. Target the pair or one of its speakers. If the speaker does not report the pair, target the left speaker and give the right speaker and room name the pair was created with.",
       "fields": {
         "right": {
           "name": "Right speaker",
@@ -271,6 +277,38 @@
     "close_zone": {
       "name": "Close zone",
       "description": "Does what the Play-Fi app's Close zone does: the speaker stops playing and ends its session, its live group is dissolved and the speakers go idle."
+    },
+    "rename_stereo_pair": {
+      "name": "Rename stereo pair",
+      "description": "Gives a stereo pair another room name. Target the pair or one of its speakers.",
+      "fields": {
+        "name": {
+          "name": "Room name",
+          "description": "The new name. It cannot contain a dollar sign."
+        }
+      }
+    },
+    "swap_stereo_pair": {
+      "name": "Swap stereo pair",
+      "description": "Swaps the left and right channel of a stereo pair. Target the pair or one of its speakers."
+    },
+    "share_input": {
+      "name": "Share line-in",
+      "description": "Plays the targeted speaker's line-in on other speakers too. Use it again to change the speakers or to get them back in sync; the sound stops for a few seconds.",
+      "fields": {
+        "members": {
+          "name": "Speakers",
+          "description": "The speakers that play along. A speaker in a stereo pair brings the other one."
+        },
+        "input": {
+          "name": "Input",
+          "description": "The input's name, if it is not the one the speaker reports."
+        }
+      }
+    },
+    "stop_sharing": {
+      "name": "Stop sharing line-in",
+      "description": "Stops sharing the targeted speaker's line-in."
     }
   },
   "issues": {

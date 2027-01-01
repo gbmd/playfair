@@ -5,13 +5,14 @@ Framing and cipher are in [PLAYFI_CONTROL.md](PLAYFI_CONTROL.md); this file
 describes what each ID does and what it returns.
 
 The integration uses 23 (rename), 31 (transport, including shuffle and repeat), 17 and 56
-(volume), 36 (sync delay), 11 and 21 (rename groups), 60, 61 and 66 (read, write and play presets), 8 and 12 (save and
+(volume), 36 (sync delay), 11 and 21 (rename groups), 13, 14, 15 and 40 (stereo pairs), 3, 34
+and 39 (line-in sharing), 60, 61 and 66 (read, write and play presets), 8 and 12 (save and
 delete speaker groups), 18 and 19 (save and remove Spotify groups), 32 and 33
 (live multiroom link and unlink) and the
 reads 1, 37, 71 and 80. Everything else is documented for completeness. The integration
 refuses to build any other query (`playfi.SAFE_QUERIES`). The one exception is
-the `playfi_debug` action, which sends a hand-written status, group or link
-query (1, 8, 9, 10, 32 or 33) and can change stored groups.
+the `playfi_debug` action, which sends a hand-written status, volume, group or
+link query (1, 8, 9, 10, 17, 32 or 33) and can change stored groups.
 
 ## Request and reply shape
 
@@ -103,8 +104,8 @@ The UPnP `ListPresets` and `SelectPreset` actions are reported to return 501 (se
 | 12 | `group_delete` | Write. Deletes a saved speaker group (verified) |
 | 13 | `add_multichannel` | Write. Creates a stereo pair (verified, see [Stereo pairs](#stereo-pairs)) |
 | 14 | `remove_multichannel` | Write. Removes a stereo pair (verified) |
-| 15 | `rename_multichannel` | Write |
-| 40 | `swap_multichannel` | Ack |
+| 15 | `rename_multichannel` | Write, see [Stereo pairs](#stereo-pairs) |
+| 40 | `swap_multichannel` | Write, see [Stereo pairs](#stereo-pairs) |
 | 18, 19 | `service_group_add`, `service_group_remove` | Write (verified) |
 | 20, 21 | `service_group_edit`, `service_group_rename` | Write |
 
@@ -184,8 +185,19 @@ left first, joined with `$`:
 
 Each speaker replies `<add_multichannel>granted</add_multichannel>`. Removing
 the pair sends 14 with exactly the same two documents; each replies
-`<remove_multichannel>granted</remove_multichannel>`. 15 (rename) and 40 (swap
-channels) were not captured.
+`<remove_multichannel>granted</remove_multichannel>`.
+
+[ha-playfi](https://github.com/ak111pro/ha-playfi) reports these two, not verified on Loewe yet:
+
+- **15 renames:** one document to the left speaker, with its id in
+  `<deviceid>`, the new full name in `<name>`, the current full name in
+  `<oldname>`, and channel `l`.
+- **40 swaps left and right:** one document to each speaker with its id in
+  `<deviceid>` and the other fields empty. The ids in the pair's name then
+  change places.
+
+A paired speaker broadcasts `<multichannel>` with the full `<name>` and its own
+`<channel>`.
 
 ### Live multiroom link
 
@@ -281,7 +293,7 @@ same leader; no single message lists every member.
 The same broadcast lists the saved groups a speaker holds: one `<group>`
 element per speaker group (with `<name>` and `<leader>`) and one
 `<servicegroup>` per Spotify group (with `<name>`, `<servicetype>`,
-`<leaderid>` and the `<deviceid-NNN>` members). These are the stored
+`<leaderid>` and, not on every speaker, the `<deviceid-NNN>` members). These are the stored
 definitions, not the live link.
 
 Seen on hardware: pressing a favourite button whose preset lists
@@ -325,8 +337,9 @@ of it goes to the source speaker:
 3. To stop, 3 with `<source>remoteclose</source>`. For about 6 seconds after
    that, a new share is refused with `denied-cleanup`.
 
-This is not verified on Loewe yet and the integration does not use it.
-[`scripts/probe_playfi.py`](../scripts/probe_playfi.py) tries it on a speaker.
+This is not verified on Loewe yet. The integration sends it for `share_input`
+and `stop_sharing`, and [`scripts/probe_playfi.py`](../scripts/probe_playfi.py)
+tries it without Home Assistant.
 
 A speaker sharing its line-in, as the leader of a live group, announces
 `pstate` 1 (playing), status `paired` with `<paired>` `0.0.0.0` (the same value

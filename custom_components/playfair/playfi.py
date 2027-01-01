@@ -57,6 +57,8 @@ QUERY_GROUP_RENAME = 11
 QUERY_GROUP_DELETE = 12
 QUERY_MULTICHANNEL_ADD = 13
 QUERY_MULTICHANNEL_REMOVE = 14
+QUERY_MULTICHANNEL_RENAME = 15
+QUERY_MULTICHANNEL_SWAP = 40
 QUERY_SERVICE_GROUP_ADD = 18
 QUERY_SERVICE_GROUP_REMOVE = 19
 QUERY_SERVICE_GROUP_RENAME = 21
@@ -67,27 +69,33 @@ QUERY_REMOTE_LINK = 32
 QUERY_REMOTE_UNLINK = 33
 # The Play-Fi app's "Close zone": the speaker ends its session (stop_redist).
 QUERY_CLOSE_ZONE = 22
+# Line-in sharing: 39 opens the source's input, 34 adds a speaker, and 3 ends
+# the share (only ever sent as a "remoteclose").
+QUERY_CANCEL = 3
+QUERY_HEADFI_NEGOTIATE = 34
+QUERY_HEADFI_OPEN = 39
 # The service type of a Spotify group (service group queries 18 and 19).
 SERVICE_TYPE_SPOTIFY = "servicetype-spotify-connect"
 # Bits of the announce's capability mask (<redist>): the speaker has the
 # Power Sleep Timer (switch off after a period of non-use), and it is on.
 CAPABILITY_SLEEP_MODE = 37
 CAPABILITY_SLEEP_MODE_ON = 38
-# What the debug action may send: the status read and the group and link
-# queries under investigation. Nothing known to disrupt a speaker (24, 76).
+# What the debug action may send: the status read and the volume, group and
+# link queries under investigation. Nothing known to disrupt a speaker (24, 76).
 DEBUG_QUERIES = frozenset(
     {
         QUERY_STATUS,
         QUERY_GROUP_ADD,
         QUERY_GROUP_REMOVE,
         QUERY_GROUP_EDIT,
+        QUERY_VOLUME,
         QUERY_REMOTE_LINK,
         QUERY_REMOTE_UNLINK,
     }
 )
 # Only these queries are ever sent. Every one of them is verified on hardware as
-# a pure read or as a command the integration means to send (11, 17, 21 and 36
-# so far only by the ha-playfi project on Philips speakers). The disruptive
+# a pure read or as a command the integration means to send (3, 11, 15, 17, 21,
+# 34, 36, 39 and 40 so far only by the ha-playfi project on Philips devices). The disruptive
 # ones (24, 28, 41-44, 57, 69, 83) must never be added here, nor 76: a bare
 # 76 was seen to flip the home theater flag between reads. 22 does disrupt
 # playback, but on purpose: it is only sent by the close_zone action.
@@ -122,6 +130,12 @@ SAFE_QUERIES = frozenset(
         # Loewe mr3 units, captured from the Play-Fi app).
         QUERY_MULTICHANNEL_ADD,
         QUERY_MULTICHANNEL_REMOVE,
+        QUERY_MULTICHANNEL_RENAME,
+        QUERY_MULTICHANNEL_SWAP,
+        # Line-in sharing.
+        QUERY_CANCEL,
+        QUERY_HEADFI_NEGOTIATE,
+        QUERY_HEADFI_OPEN,
         # Close zone: ends the speaker's session and dissolves its live group.
         QUERY_CLOSE_ZONE,
     }
@@ -1000,6 +1014,114 @@ def multichannel_command(
     )
 
 
+@dataclass(frozen=True)
+class PlayFiStereoPair:
+    """The stereo pair a speaker announces to be in."""
+
+    name: str
+    left: str
+    right: str
+    # This speaker's own channel, "l" or "r".
+    channel: str
+
+    @property
+    def key(self) -> str:
+        """Stays the same when the channels are swapped or the pair is renamed."""
+        return "_".join(sorted((self.left, self.right)))
+
+    @property
+    def full_name(self) -> str:
+        return _STEREO_SEPARATOR.join((self.name, self.left, self.right))
+
+
+def _stereo_pair(node: ET.Element | None) -> PlayFiStereoPair | None:
+    """Read ``<multichannel>``; None for anything but a pair of two speakers."""
+    name, *ids = (_text(node, "name") or "").split(_STEREO_SEPARATOR)
+    ids = [i.strip().lower() for i in ids if i.strip()]
+    channel = (_text(node, "channel") or "").lower()
+    if (
+        not name
+        or channel not in STEREO_CHANNELS
+        or len(set(ids)) != 2
+        or len(ids) != 2
+        or not all(_PLAYFI_ID.fullmatch(i) for i in ids)
+    ):
+        return None
+    return PlayFiStereoPair(name, ids[0], ids[1], channel)
+
+
+def rename_pair_command(pair: PlayFiStereoPair, name: str) -> str:
+    """Rename a stereo pair (query 15); goes to the left speaker only."""
+    name = name.strip()
+    if not name or len(name) > MAX_NAME_LENGTH or _STEREO_SEPARATOR in name:
+        raise ValueError(
+            f"a room name needs 1 to {MAX_NAME_LENGTH} characters and no "
+            f"{_STEREO_SEPARATOR!r}"
+        )
+    body = (
+        _field("name", _STEREO_SEPARATOR.join((name, pair.left, pair.right)))
+        + _field("oldname", pair.full_name)
+        + _field("channel", STEREO_CHANNELS[0])
+    )
+    return query_command(
+        QUERY_MULTICHANNEL_RENAME,
+        f"{_field('deviceid', pair.left)}<multichannel>{body}</multichannel>",
+    )
+
+
+def swap_pair_command(device_id: str) -> str:
+    """Swap the channels of a stereo pair (query 40); goes to both speakers."""
+    body = _field("name", "") + _field("oldname", "") + _field("channel", "")
+    return query_command(
+        QUERY_MULTICHANNEL_SWAP,
+        f"{_field('deviceid', device_id)}<multichannel>{body}</multichannel>",
+    )
+
+
+def headfi_command(query: int, device_id: str, source: str = "") -> str:
+    """A line-in sharing document; all of them go to the source speaker.
+
+    39 opens the input ``source``. 34 then adds one speaker, named by its id,
+    and has to be sent for the source speaker itself too.
+    """
+    if query not in (QUERY_HEADFI_OPEN, QUERY_HEADFI_NEGOTIATE):
+        raise ValueError(f"Play-Fi query {query} is not a sharing query")
+    body = (
+        _field("deviceid", device_id)
+        + _field("input", source)
+        + _field("headphoneonly", 0)
+    )
+    return query_command(query, f"<headfi>{body}</headfi>")
+
+
+def stop_sharing_command() -> str:
+    """End a line-in share (query 3); goes to the source speaker."""
+    return query_command(
+        QUERY_CANCEL,
+        _field("source", "remoteclose")
+        + _field("deviceid", "")
+        + _field("devicemake", "homeassistant")
+        + _field("devicemodel", "playfair")
+        + _field("devicename", "")
+        + _field("deviceappalias", ""),
+    )
+
+
+# What the replies to the saved-group queries are named.
+_GROUP_REPLIES = {
+    QUERY_GROUP_ADD: "group_add_device",
+    QUERY_GROUP_DELETE: "group_delete",
+    QUERY_SERVICE_GROUP_ADD: "service_group_add",
+    QUERY_SERVICE_GROUP_REMOVE: "service_group_remove",
+}
+
+
+def group_reply_element(document: str) -> str:
+    """The reply element of a saved-group document."""
+    root = _parse(document)
+    return _GROUP_REPLIES[_node_int(root, "query") or 0]
+
+
 def close_zone_command() -> str:
     """The Play-Fi app's "Close zone" (query 22): a bare document.
 
@@ -1059,6 +1181,7 @@ class PlayFiState:
     # Saved groups this speaker is in, each kind possibly several.
     groups: tuple[PlayFiGroup, ...] = ()
     spotify_groups: tuple[PlayFiGroup, ...] = ()
+    stereo_pair: PlayFiStereoPair | None = None
 
     @property
     def playing(self) -> bool:
@@ -1187,6 +1310,7 @@ def parse_announce(xml: str | bytes) -> PlayFiState | None:
             if _text(node, "servicetype") == SERVICE_TYPE_SPOTIFY
             and (g := _group(node, "leaderid"))
         ),
+        stereo_pair=_stereo_pair(payload.find("multichannel")),
         controls=controls,
         selected=selected,
     )

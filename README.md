@@ -32,7 +32,7 @@ experimental. See [Adding a device](docs/ADDING_A_DEVICE.md).
   allows. [Details](docs/NOW_PLAYING.md)
 - **Presets:** play, save and sync the speaker's favourite buttons.
   [Details](docs/PRESETS.md)
-- **Multiroom:** live groups, saved groups and stereo pairs.
+- **Multiroom:** live groups, saved groups, stereo pairs and line-in sharing.
   [Details](docs/GROUPS.md)
 - **Dashboard cards** and **volume-button blueprints**.
   [Cards](docs/DASHBOARD_CARDS.md), [blueprints](docs/BLUEPRINTS.md)
@@ -59,7 +59,7 @@ discovery of other brands, address changes and duplicate Cast or DLNA entries.
   broadcast.
 - **Trusted LAN only:** the speaker's protocols have no authentication.
   [Security](docs/SETUP.md#security)
-- **Not supported:** zones, input switching and EQ.
+- **Not supported:** input switching and EQ.
   [All limitations](docs/LIMITATIONS.md)
 
 ## More

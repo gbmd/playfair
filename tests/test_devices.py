@@ -10,14 +10,13 @@ from homeassistant import config_entries
 from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
-from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.playfair.const import CONF_DISCOVER_UNKNOWN, DOMAIN
 from custom_components.playfair.devices import DEVICES, DeviceModel, Support, identify
 
-from .conftest import CAST_UUID, HOST, UDN
+from .conftest import CAST_UUID, HOST, UDN, find_device
 from .test_config_flow import SSDP
 
 README = Path(__file__).parent.parent / "README.md"
@@ -125,7 +124,7 @@ async def test_unknown_device_raises_notice(
     issue = ir.async_get(hass).async_get_issue(DOMAIN, f"unknown_device_{UDN}")
     assert issue is not None
     assert issue.translation_placeholders["model"] == "THE_ONE"
-    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, UDN)})
+    device = find_device(hass, UDN)
     assert (device.manufacturer, device.model) == ("Klipsch", "THE_ONE")
 
     await hass.config_entries.async_remove(entry.entry_id)
@@ -137,7 +136,7 @@ async def test_supported_device_has_no_notice(
 ) -> None:
     await _setup(hass)
     assert ir.async_get(hass).async_get_issue(DOMAIN, f"unknown_device_{UDN}") is None
-    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, UDN)})
+    device = find_device(hass, UDN)
     assert (device.manufacturer, device.model, device.model_id) == (
         "Loewe",
         "klang mr3",
@@ -156,7 +155,7 @@ async def test_philips_is_discovered_without_notice(
     await hass.config_entries.flow.async_configure(result["flow_id"], {})
     await hass.async_block_till_done()
     assert ir.async_get(hass).async_get_issue(DOMAIN, f"unknown_device_{UDN}") is None
-    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, UDN)})
+    device = find_device(hass, UDN)
     assert (device.manufacturer, device.model) == ("Philips", "TAW6505")
 
 
@@ -181,5 +180,5 @@ async def test_brand_wide_entry_keeps_reported_model(
     _with_vendor(speaker, "LOEWE", "MR5_GC")
     await _setup(hass)
     assert ir.async_get(hass).async_get_issue(DOMAIN, f"unknown_device_{UDN}") is None
-    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, UDN)})
+    device = find_device(hass, UDN)
     assert (device.manufacturer, device.model) == ("Loewe", "MR5_GC")

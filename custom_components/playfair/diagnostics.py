@@ -30,6 +30,9 @@ TO_REDACT = {
     # Saved groups: Play-Fi ids of the leader and members.
     "leader",
     "members",
+    # Stereo pair: the Play-Fi ids of its speakers.
+    "left",
+    "right",
     "name",
     "uri",
     "image_url",

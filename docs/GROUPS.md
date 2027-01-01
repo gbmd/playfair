@@ -60,6 +60,30 @@ Music Assistant's own groups for those.
   and cover, when the leader is set up here. Its own announce carries the
   leader's id but no track data.
 
+### Group volume
+
+The leader's **Group volume** number sets the whole live group at once; it is
+unavailable while the speaker leads no group. Each speaker plays at the group
+volume times its own **Group volume share** (100 % unless you change it), so a
+loud speaker can stay quieter than the rest. Changing a share moves only that
+speaker. Volume buttons on a speaker, and its own volume slider, still change
+that speaker alone.
+
+## Share a line-in
+
+`share_input` plays one speaker's line-in on others. Run it again to change the
+speakers, or with the same ones to get them back in sync. `stop_sharing` ends
+it. Not verified on Loewe speakers yet.
+
+```yaml
+action: playfair.share_input
+target:
+  entity_id: media_player.living_room   # the speaker with the cable
+data:
+  members:
+    - media_player.kitchen
+```
+
 ## Saved groups
 
 The integration also saves the same groups the Play-Fi app does. There are two
@@ -98,8 +122,9 @@ the copies the Play-Fi app leaves on members. Each speaker's `playfi_groups`
 and `spotify_groups` attributes show which groups it holds.
 
 `rename_group` gives a saved group another name. Every member of a Spotify
-group has to be set up in Home Assistant and online, because each one keeps the
-name itself. Not verified on Loewe speakers yet.
+group should be set up in Home Assistant and online, because each one keeps the
+name itself. Speakers do not always broadcast who the members are, so a missing
+one may go unnoticed and keep the old name. Not verified on Loewe speakers yet.
 
 ```yaml
 action: playfair.rename_group
@@ -241,6 +266,16 @@ data:
   right: media_player.living_room_right
   name: Living room
 ```
+
+Once the speakers report the pair, Home Assistant adds one **media player for
+the pair**. It shows what the left speaker plays and sets volume and mute on
+both. It goes away about half a minute after the pair is split. The two
+speakers keep their own players; use those to join or group.
+
+`rename_stereo_pair` (with a `name`), `swap_stereo_pair` and
+`remove_stereo_pair` can target the pair or one of its speakers;
+`remove_stereo_pair` then needs no other fields. The pair player, renaming and
+swapping are not verified on Loewe speakers yet.
 
 Both speakers are told about the pair. If the right speaker refuses, the left
 one is taken out of the pair again and the action fails. The room name cannot

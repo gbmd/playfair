@@ -8,14 +8,13 @@ import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.playfair.const import DOMAIN
 from custom_components.playfair.upnp import DeviceInfo, PlayfairSpeaker
 
-from .conftest import CAST_UUID, HOST, UDN, FakeCast, FakeSpeaker
+from .conftest import CAST_UUID, HOST, UDN, FakeCast, FakeSpeaker, find_device
 
 STORED_UUID = "00000000-0000-4000-8000-000000000002"
 
@@ -85,7 +84,7 @@ async def test_identity_survives_a_startup_without_airplay(
         assert await hass.config_entries.async_reload(entry.entry_id)
         await hass.async_block_till_done()
 
-    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, UDN)})
+    device = find_device(hass, UDN)
     assert (device.manufacturer, device.model, device.sw_version) == (
         "Loewe", "klang mr3", "50871009",
     )

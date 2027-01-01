@@ -51,6 +51,7 @@ from .coordinator import (
     PlayfairConfigEntry,
     PlayfairCoordinator,
     PlayfairRuntimeData,
+    loaded_speakers,
 )
 from .playfi import (
     PLAYFI_AIRPLAY,
@@ -61,23 +62,30 @@ from .playfi import (
     announced_volume,
 )
 from .playfi_client import (
+    PlayFiDenied,
     PlayFiError,
     async_add_stereo_pair,
+    async_add_to_share,
     async_close_zone,
     async_debug_command,
     async_get_session_state,
+    async_open_input,
     async_play_preset,
     async_remote_link,
     async_remote_unlink,
     async_remove_stereo_pair,
     async_rename_group,
+    async_rename_stereo_pair,
     async_save_preset,
     async_send_group,
     async_send_transport,
     async_send_volume,
     async_set_own_volume,
+    async_stop_sharing,
+    async_swap_stereo_pair,
 )
 from .preset_sync import async_copy_presets
+from .pair_player import async_track_pairs, is_pair_id
 from .spotify_context import SpotifyItem, now_playing, spotify_entities, spotify_uri
 from .devices import has_preset_buttons, identify
 from .upnp import PLAY_MEDIUM_NAMES, PlayfairError, TrackInfo
@@ -155,6 +163,10 @@ SERVICE_DELETE_GROUP = "delete_group"
 SERVICE_RENAME_GROUP = "rename_group"
 SERVICE_CREATE_STEREO_PAIR = "create_stereo_pair"
 SERVICE_REMOVE_STEREO_PAIR = "remove_stereo_pair"
+SERVICE_RENAME_STEREO_PAIR = "rename_stereo_pair"
+SERVICE_SWAP_STEREO_PAIR = "swap_stereo_pair"
+SERVICE_SHARE_INPUT = "share_input"
+SERVICE_STOP_SHARING = "stop_sharing"
 SERVICE_CLOSE_ZONE = "close_zone"
 ATTR_MEDIA = "media"
 ATTR_NAME = "name"
@@ -169,6 +181,14 @@ ATTR_DOCUMENT = "document"
 ATTR_MEMBERS = "members"
 ATTR_SPOTIFY = "spotify"
 ATTR_RIGHT = "right"
+ATTR_INPUT = "input"
+
+# The line-in's name on the Loewe speakers, if the speaker does not report one.
+DEFAULT_INPUT = "AUX"
+# A share that has just ended is cleaned up for about 6 seconds, during which
+# the speaker refuses a new one ("denied-cleanup").
+SHARE_CLEANUP_RETRY = 1.0
+SHARE_CLEANUP_TIMEOUT = 15.0
 
 BASE_FEATURES = (
     MediaPlayerEntityFeature.VOLUME_SET
@@ -207,6 +227,7 @@ async def async_setup_entry(
 ) -> None:
     """Set up the media player."""
     async_add_entities([PlayfairMediaPlayer(entry)])
+    async_track_pairs(hass, entry, async_add_entities)
     platform = entity_platform.async_get_current_platform()
     platform.async_register_entity_service(
         SERVICE_SET_PRESET,
@@ -269,7 +290,33 @@ async def async_setup_entry(
         SERVICE_CREATE_STEREO_PAIR, stereo_pair_schema, "async_create_stereo_pair"
     )
     platform.async_register_entity_service(
-        SERVICE_REMOVE_STEREO_PAIR, stereo_pair_schema, "async_remove_stereo_pair"
+        SERVICE_REMOVE_STEREO_PAIR,
+        {
+            vol.Inclusive(ATTR_NAME, "pair"): vol.All(
+                cv.string, vol.Strip, vol.Length(min=1)
+            ),
+            vol.Inclusive(ATTR_RIGHT, "pair"): cv.entity_id,
+        },
+        "async_remove_stereo_pair",
+    )
+    platform.async_register_entity_service(
+        SERVICE_RENAME_STEREO_PAIR,
+        {vol.Required(ATTR_NAME): vol.All(cv.string, vol.Strip, vol.Length(min=1))},
+        "async_rename_stereo_pair",
+    )
+    platform.async_register_entity_service(
+        SERVICE_SWAP_STEREO_PAIR, None, "async_swap_stereo_pair"
+    )
+    platform.async_register_entity_service(
+        SERVICE_SHARE_INPUT,
+        {
+            vol.Required(ATTR_MEMBERS): cv.entity_ids,
+            vol.Optional(ATTR_INPUT): vol.All(cv.string, vol.Strip, vol.Length(min=1)),
+        },
+        "async_share_input",
+    )
+    platform.async_register_entity_service(
+        SERVICE_STOP_SHARING, None, "async_stop_sharing"
     )
     platform.async_register_entity_service(
         SERVICE_CLOSE_ZONE, None, "async_close_zone"
@@ -315,8 +362,13 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
             sw_version=dev.firmware,
         )
 
+    async def async_will_remove_from_hass(self) -> None:
+        self._rt.player = None
+        await super().async_will_remove_from_hass()
+
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
+        self._rt.player = self
 
         @callback
         def _is_spotify_event(event_data: EventStateChangedData) -> bool:
@@ -1468,6 +1520,10 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
     def _speaker_runtime(self, entity_id: str) -> PlayfairRuntimeData:
         """The runtime data of another loaded speaker, by media player entity."""
         reg = er.async_get(self.hass).async_get(entity_id)
+        if reg is not None and reg.platform == DOMAIN and is_pair_id(reg.unique_id):
+            raise ServiceValidationError(
+                f"{entity_id} is a stereo pair; pick its two speakers instead"
+            )
         entry = (
             self.hass.config_entries.async_get_entry(reg.config_entry_id)
             if reg is not None and reg.platform == DOMAIN and reg.config_entry_id
@@ -1480,11 +1536,7 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
         return entry.runtime_data
 
     def _loaded_speakers(self) -> list[PlayfairRuntimeData]:
-        return [
-            entry.runtime_data
-            for entry in self.hass.config_entries.async_loaded_entries(DOMAIN)
-            if getattr(entry, "runtime_data", None) is not None
-        ]
+        return loaded_speakers(self.hass)
 
     @staticmethod
     def _group_id(rt: PlayfairRuntimeData) -> str:
@@ -1522,7 +1574,7 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
                     playfi.QUERY_GROUP_ADD, device_id, name,
                     leader=leader if device_id == leader else "0",
                 )
-            await self._send_group(rt, document, spotify)
+            await self._send_group(rt, document)
         # Saving a group again with fewer members drops the others: a speaker
         # that still holds the group but is no longer listed gets it deleted.
         for rt in self._loaded_speakers():
@@ -1549,7 +1601,7 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
                 document = playfi.group_command(
                     playfi.QUERY_GROUP_DELETE, device_id, name
                 )
-            await self._send_group(rt, document, spotify)
+            await self._send_group(rt, document)
 
     async def async_delete_group(self, name: str, spotify: bool = False) -> None:
         """Delete a saved group from every speaker that holds it.
@@ -1581,6 +1633,7 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
             )
             leader = group.leader or ids[0]
             member_ids = list(dict.fromkeys([*group.members, *ids]))
+        errors: list[str] = []
         for rt, device_id in zip(holders, ids, strict=True):
             if spotify:
                 document = playfi.service_group_command(
@@ -1591,7 +1644,13 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
                 document = playfi.group_command(
                     playfi.QUERY_GROUP_DELETE, device_id, name
                 )
-            await self._send_group(rt, document, spotify)
+            # One refusal must not leave the group on the speakers after it.
+            try:
+                await self._send_group(rt, document)
+            except HomeAssistantError as err:
+                errors.append(str(err))
+        if errors:
+            raise HomeAssistantError("; ".join(errors))
 
     async def async_rename_group(
         self, name: str, new_name: str, spotify: bool = False
@@ -1641,7 +1700,8 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
         ids = list(
             dict.fromkeys([leader, *(m for _, g in found for m in g.members), *holders])
         )
-        # A member left out would keep the old name and split the group.
+        # A member left out would keep the old name and split the group. Not
+        # every speaker broadcasts who the members are, so this can miss one.
         if missing := [device_id for device_id in ids if device_id not in holders]:
             raise ServiceValidationError(
                 f"Not every member of {name!r} is set up here and online "
@@ -1731,12 +1791,29 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
                 raise HomeAssistantError(message) from err
             done.append((rt, channel))
 
-    async def async_remove_stereo_pair(self, name: str, right: str) -> None:
+    async def async_remove_stereo_pair(
+        self, name: str | None = None, right: str | None = None
+    ) -> None:
         """Split a stereo pair: query 14 to both speakers.
 
-        Both are tried even if one fails, so a half-removed pair is cleaned up.
+        Without a name and right speaker, the pair this speaker announces is
+        split. Both are tried even if one fails, so a half-removed pair is
+        cleaned up.
         """
-        speakers, left_id, right_id = self._stereo_pair(name, right)
+        if name is None or right is None:
+            pair = self._announced_pair()
+            name, left_id, right_id = pair.name, pair.left, pair.right
+            speakers = [
+                (rt, channel)
+                for device_id, channel in ((left_id, "l"), (right_id, "r"))
+                if (rt := self._speaker_by_id(device_id)) is not None
+            ]
+            if len(speakers) < 2:
+                raise ServiceValidationError(
+                    f"Both speakers of {name!r} have to be set up here"
+                )
+        else:
+            speakers, left_id, right_id = self._stereo_pair(name, right)
         errors: list[str] = []
         for rt, channel in speakers:
             try:
@@ -1761,13 +1838,133 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
         await async_close_zone(self._rt.speaker.host)
 
     @staticmethod
-    async def _send_group(rt: PlayfairRuntimeData, document: str, spotify: bool) -> None:
+    async def _send_group(rt: PlayfairRuntimeData, document: str) -> None:
         try:
             await async_send_group(
-                rt.speaker.host, document, "servicegroup" if spotify else "group"
+                rt.speaker.host, document, playfi.group_reply_element(document)
             )
         except PlayFiError as err:
             raise HomeAssistantError(f"{rt.device.name}: {err}") from err
+
+    def _announced_pair(self) -> playfi.PlayFiStereoPair:
+        pf = self._announce(self._rt)
+        if pf is None or pf.stereo_pair is None:
+            raise ServiceValidationError(
+                f"{self._rt.device.name} does not report a stereo pair"
+            )
+        return pf.stereo_pair
+
+    async def async_rename_stereo_pair(self, name: str) -> None:
+        """Rename the stereo pair this speaker is in."""
+        pair = self._announced_pair()
+        if (left := self._speaker_by_id(pair.left)) is None:
+            raise ServiceValidationError(
+                f"The left speaker of {pair.name!r} is not set up here"
+            )
+        if name == pair.name:
+            return
+        try:
+            await async_rename_stereo_pair(left.speaker.host, pair, name)
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from err
+        except PlayFiError as err:
+            raise HomeAssistantError(f"{left.device.name}: {err}") from err
+
+    async def async_swap_stereo_pair(self) -> None:
+        """Swap left and right of the stereo pair this speaker is in."""
+        pair = self._announced_pair()
+        speakers = [
+            (rt, device_id)
+            for device_id in (pair.left, pair.right)
+            if (rt := self._speaker_by_id(device_id)) is not None
+        ]
+        if len(speakers) < 2:
+            raise ServiceValidationError(
+                f"Both speakers of {pair.name!r} have to be set up here"
+            )
+        done: list[tuple[PlayfairRuntimeData, str]] = []
+        for rt, device_id in speakers:
+            try:
+                await async_swap_stereo_pair(rt.speaker.host, device_id)
+            except PlayFiError as err:
+                message = f"{rt.device.name} refused to swap: {err}"
+                for swapped, swapped_id in done:
+                    try:
+                        await async_swap_stereo_pair(swapped.speaker.host, swapped_id)
+                    except PlayFiError as undo_err:
+                        message += f"; undoing it failed too ({undo_err})"
+                raise HomeAssistantError(message) from err
+            done.append((rt, device_id))
+
+    async def async_share_input(
+        self, members: list[str], input: str | None = None
+    ) -> None:
+        """Play this speaker's line-in on other speakers too.
+
+        Sharing again with another list, or the same one to get the speakers
+        back in sync, ends the running share first.
+        """
+        own_id = self._group_id(self._rt)
+        ids: list[str] = []
+        for entity_id in members:
+            rt = self._speaker_runtime(entity_id)
+            ids.append(self._group_id(rt))
+            # A stereo pair follows with both speakers.
+            pf = self._announce(rt)
+            if pf is not None and (pair := pf.stereo_pair) is not None:
+                ids += [pair.left, pair.right]
+        ids = [i for i in dict.fromkeys(ids) if i != own_id]
+        if not ids:
+            raise ServiceValidationError("Pick at least one other speaker")
+        pf = self._announce(self._rt)
+        if pf is not None and pf.linked:
+            raise ServiceValidationError(
+                f"{self._rt.device.name} follows another speaker; unjoin it first"
+            )
+        info = self.coordinator.data.playfi_info
+        source = input or (info.headfi_input if info else None) or DEFAULT_INPUT
+        host = self._rt.speaker.host
+        self._cancel_preset_followups()
+        try:
+            if pf is not None and playfi.is_line_in_share(
+                pf, airplay_active=self.coordinator.data.airplay_active
+            ):
+                await async_stop_sharing(host)
+            await self._open_input(host, own_id, source)
+            try:
+                for device_id in (*ids, own_id):
+                    await async_add_to_share(host, device_id)
+            except PlayFiError:
+                try:
+                    await async_stop_sharing(host)
+                except PlayFiError:
+                    _LOGGER.warning("%s: could not end a failed share", self._label)
+                raise
+        except PlayFiError as err:
+            raise HomeAssistantError(
+                f"{self._rt.device.name} did not share {source}: {err}"
+            ) from err
+
+    @staticmethod
+    async def _open_input(host: str, device_id: str, source: str) -> None:
+        """Open the line-in, waiting for the speaker to clean up an old share."""
+        waited = 0.0
+        while True:
+            try:
+                await async_open_input(host, device_id, source)
+                return
+            except PlayFiDenied as err:
+                if err.result != "denied-cleanup" or waited >= SHARE_CLEANUP_TIMEOUT:
+                    raise
+            await asyncio.sleep(SHARE_CLEANUP_RETRY)
+            waited += SHARE_CLEANUP_RETRY
+
+    async def async_stop_sharing(self) -> None:
+        """Stop sharing this speaker's line-in."""
+        try:
+            await async_stop_sharing(self._rt.speaker.host)
+        except PlayFiError as err:
+            raise HomeAssistantError(f"{self._rt.device.name}: {err}") from err
 
     @_command
     async def async_sync_presets(self, targets: list[str]) -> None:

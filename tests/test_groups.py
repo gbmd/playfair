@@ -210,7 +210,7 @@ async def test_create_speaker_group_sends_to_every_member(
 
     hosts = {host for host, _, _ in sent}
     assert hosts == {HOST, OTHER_HOST}
-    assert all(el == "group" for _, _, el in sent)
+    assert all(el == "group_add_device" for _, _, el in sent)
     # The leader names itself; the member is told "0".
     leader_doc = next(d for h, d, _ in sent if h == HOST)
     member_doc = next(d for h, d, _ in sent if h == OTHER_HOST)
@@ -226,7 +226,7 @@ async def test_create_spotify_group_lists_all_members(
     sent: list[str] = []
 
     async def capture(host, document, element):
-        assert element == "servicegroup"
+        assert element == "service_group_add"
         sent.append(document)
 
     with patch("custom_components.playfair.media_player.async_send_group", capture):

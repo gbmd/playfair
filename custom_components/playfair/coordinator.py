@@ -8,6 +8,7 @@ import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
@@ -30,6 +31,9 @@ from .playfi import (
 from .playfi_client import PlayFiError, async_get_info, async_get_presets
 from .preset_sync import SIGNAL_PRESETS_CHANGED, preset_key, presets_to_copy
 from .upnp import DeviceInfo, FirmwareInfo, PlayfairError, PlayfairSpeaker, UpnpStatus
+
+if TYPE_CHECKING:
+    from .media_player import PlayfairMediaPlayer
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -101,6 +105,10 @@ class PlayfairRuntimeData:
     # restore), and a counter that moves whenever it is called off.
     preset_task: asyncio.Task[None] | None = None
     preset_generation: int = 0
+    # The speaker's media player entity, while it is in Home Assistant.
+    player: PlayfairMediaPlayer | None = None
+    # How loud this speaker plays in a live group, in % of the group volume.
+    volume_share: int = 100
 
     def cancel_preset_followup(self) -> int:
         """Call off a pending preset follow-up; return the new generation."""
@@ -112,6 +120,15 @@ class PlayfairRuntimeData:
 
 
 type PlayfairConfigEntry = ConfigEntry[PlayfairRuntimeData]
+
+
+def loaded_speakers(hass: HomeAssistant) -> list[PlayfairRuntimeData]:
+    """Every speaker that is set up and running."""
+    return [
+        entry.runtime_data
+        for entry in hass.config_entries.async_loaded_entries(DOMAIN)
+        if getattr(entry, "runtime_data", None) is not None
+    ]
 
 
 class PlayfairCoordinator(DataUpdateCoordinator[PlayfairState]):

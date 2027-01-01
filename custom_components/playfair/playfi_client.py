@@ -213,8 +213,8 @@ async def async_debug_command(host: str, document: str) -> list[str]:
     """
     if not playfi.debug_document_ok(document):
         raise PlayFiError(
-            "only one <api> document with a status, group or link query "
-            "(1, 8, 9, 10, 32, 33)"
+            "only one <api> document with a status, volume, group or link query "
+            "(1, 8, 9, 10, 17, 32, 33)"
         )
     return await _async_send(host, document, read_all=True)
 
@@ -226,7 +226,7 @@ async def _async_command(host: str, document: str, element: str) -> None:
         raise PlayFiError("no reply from the speaker")
     result = playfi.reply_result(docs, element)
     if playfi.is_denied(result):
-        raise PlayFiError(f"speaker replied {result}")
+        raise PlayFiDenied(result)
 
 
 async def async_send_group(host: str, document: str, element: str) -> None:
@@ -238,7 +238,7 @@ async def async_send_group(host: str, document: str, element: str) -> None:
     docs = await _async_send(host, document)
     result = playfi.reply_result(docs, element) if docs else None
     if playfi.is_denied(result):
-        raise PlayFiError(f"speaker replied {result}")
+        raise PlayFiDenied(result)
 
 
 async def _async_granted(host: str, document: str, element: str) -> None:
@@ -247,6 +247,8 @@ async def _async_granted(host: str, document: str, element: str) -> None:
     if not docs:
         raise PlayFiError("no reply from the speaker")
     result = playfi.reply_result(docs, element)
+    if playfi.is_denied(result):
+        raise PlayFiDenied(result)
     if result != "granted":
         raise PlayFiError(f"speaker replied {result or 'without ' + element}")
 
@@ -278,6 +280,39 @@ async def async_remove_stereo_pair(
         ),
         "remove_multichannel",
     )
+
+
+async def async_rename_stereo_pair(
+    host: str, pair: playfi.PlayFiStereoPair, name: str
+) -> None:
+    """Rename a stereo pair; ``host`` is its left speaker (query 15)."""
+    await _async_granted(
+        host, playfi.rename_pair_command(pair, name), "rename_multichannel"
+    )
+
+
+async def async_swap_stereo_pair(host: str, device_id: str) -> None:
+    """Swap the channel of one speaker of a stereo pair (query 40)."""
+    await _async_granted(host, playfi.swap_pair_command(device_id), "swap_multichannel")
+
+
+async def async_open_input(host: str, device_id: str, source: str) -> None:
+    """Open the line-in of the speaker at ``host`` for sharing (query 39)."""
+    await _async_granted(
+        host, playfi.headfi_command(playfi.QUERY_HEADFI_OPEN, device_id, source), "headfi"
+    )
+
+
+async def async_add_to_share(host: str, device_id: str) -> None:
+    """Add a speaker to the share of the speaker at ``host`` (query 34)."""
+    await _async_granted(
+        host, playfi.headfi_command(playfi.QUERY_HEADFI_NEGOTIATE, device_id), "headfi"
+    )
+
+
+async def async_stop_sharing(host: str) -> None:
+    """End the line-in share of the speaker at ``host`` (query 3)."""
+    await _async_command(host, playfi.stop_sharing_command(), "cancel")
 
 
 async def async_close_zone(host: str) -> None:
@@ -410,3 +445,11 @@ async def async_save_preset(host: str, fields: list[tuple[str, str]]) -> None:
 
 class PlayFiError(Exception):
     """A Play-Fi command could not be delivered."""
+
+
+class PlayFiDenied(PlayFiError):
+    """The speaker refused a command; ``result`` is its reason."""
+
+    def __init__(self, result: str) -> None:
+        super().__init__(f"speaker replied {result}")
+        self.result = result

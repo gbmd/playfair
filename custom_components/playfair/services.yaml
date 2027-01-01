@@ -154,17 +154,53 @@ remove_stereo_pair:
       domain: media_player
   fields:
     right:
-      required: true
       selector:
         entity:
           integration: playfair
           domain: media_player
     name:
-      required: true
       example: "Living room"
       selector:
         text:
 close_zone:
+  target:
+    entity:
+      integration: playfair
+      domain: media_player
+rename_stereo_pair:
+  target:
+    entity:
+      integration: playfair
+      domain: media_player
+  fields:
+    name:
+      required: true
+      example: "Living room"
+      selector:
+        text:
+swap_stereo_pair:
+  target:
+    entity:
+      integration: playfair
+      domain: media_player
+share_input:
+  target:
+    entity:
+      integration: playfair
+      domain: media_player
+  fields:
+    members:
+      required: true
+      selector:
+        entity:
+          integration: playfair
+          domain: media_player
+          multiple: true
+    input:
+      example: "AUX"
+      selector:
+        text:
+stop_sharing:
   target:
     entity:
       integration: playfair

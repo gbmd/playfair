@@ -54,6 +54,9 @@ The integration also creates these entities:
 - `number.loewe_klang_mr3_sync_delay`: extra audio delay in ms (0 to 1000), as
   the app's Sync Helper sets it. Use it when one speaker plays ahead of the
   others. Not verified on Loewe speakers yet.
+- `number.loewe_klang_mr3_group_volume` and
+  `number.loewe_klang_mr3_group_volume_share`: see
+  [Group volume](GROUPS.md#group-volume).
 - Disabled by default: headphone/line input, crossover, and auto power (the
   speaker's auto standby setting, from its broadcast).
 

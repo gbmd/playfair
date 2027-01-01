@@ -19,4 +19,7 @@ See [PROTOCOL.md](PROTOCOL.md) for the speaker's network interfaces,
 `scripts/probe_playfi.py` sends single Play-Fi queries to a real speaker, to
 check them on a new model. It only prints them unless `--send` is given.
 
+[LIVE_TESTS.md](LIVE_TESTS.md) lists what still has to be tried on real
+speakers, and how.
+
 To add a speaker model, see [ADDING_A_DEVICE.md](ADDING_A_DEVICE.md).

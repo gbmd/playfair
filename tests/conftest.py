@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 
 import aiohttp
 import pytest
+from homeassistant.helpers import device_registry as dr
 from pytest_homeassistant_custom_component.test_util.aiohttp import (
     AiohttpClientMocker,
     AiohttpClientMockResponse,
@@ -20,6 +21,7 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import (
 # custom_components directory first on sys.path.
 import custom_components  # noqa: F401
 from custom_components.playfair.cast import CastSnapshot
+from custom_components.playfair.const import DOMAIN
 from custom_components.playfair.playfi import PlayFiInfo, PlayFiState, Preset
 from custom_components.playfair.upnp import UPNP_PORT_RANGE
 
@@ -35,6 +37,21 @@ ENTITY_ID = "media_player.loewe_klang_mr3"
 def at_port(port: int, path: str, host: str = HOST) -> re.Pattern[str]:
     """A URL the aiohttp mocker matches including its port."""
     return re.compile(rf"^http://{re.escape(host)}:{port}{re.escape(path)}$")
+
+
+def find_device(hass, identifier: str) -> dr.DeviceEntry | None:
+    """A device of this integration; works on every Home Assistant version."""
+    return next(
+        (
+            device
+            for entry in hass.config_entries.async_entries(DOMAIN)
+            for device in dr.async_entries_for_config_entry(
+                dr.async_get(hass), entry.entry_id
+            )
+            if (DOMAIN, identifier) in device.identifiers
+        ),
+        None,
+    )
 
 
 def fixture(name: str) -> str:
