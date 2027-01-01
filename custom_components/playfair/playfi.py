@@ -53,11 +53,16 @@ QUERY_CAST_INFO = 80
 QUERY_GROUP_ADD = 8
 QUERY_GROUP_REMOVE = 9
 QUERY_GROUP_EDIT = 10
+QUERY_GROUP_RENAME = 11
 QUERY_GROUP_DELETE = 12
 QUERY_MULTICHANNEL_ADD = 13
 QUERY_MULTICHANNEL_REMOVE = 14
 QUERY_SERVICE_GROUP_ADD = 18
 QUERY_SERVICE_GROUP_REMOVE = 19
+QUERY_SERVICE_GROUP_RENAME = 21
+# One speaker's own volume, and its extra audio delay (the app's Sync Helper).
+QUERY_VOLUME = 17
+QUERY_SYNC_DELAY = 36
 QUERY_REMOTE_LINK = 32
 QUERY_REMOTE_UNLINK = 33
 # The Play-Fi app's "Close zone": the speaker ends its session (stop_redist).
@@ -81,7 +86,8 @@ DEBUG_QUERIES = frozenset(
     }
 )
 # Only these queries are ever sent. Every one of them is verified on hardware as
-# a pure read or as a command the integration means to send. The disruptive
+# a pure read or as a command the integration means to send (11, 17, 21 and 36
+# so far only by the ha-playfi project on Philips speakers). The disruptive
 # ones (24, 28, 41-44, 57, 69, 83) must never be added here, nor 76: a bare
 # 76 was seen to flip the home theater flag between reads. 22 does disrupt
 # playback, but on purpose: it is only sent by the close_zone action.
@@ -100,9 +106,14 @@ SAFE_QUERIES = frozenset(
         # Saved groups: these edit the stored group definitions the Play-Fi
         # app shows; they do not link speakers on their own.
         QUERY_GROUP_ADD,
+        QUERY_GROUP_RENAME,
         QUERY_GROUP_DELETE,
         QUERY_SERVICE_GROUP_ADD,
         QUERY_SERVICE_GROUP_REMOVE,
+        QUERY_SERVICE_GROUP_RENAME,
+        # One speaker's own volume and audio delay.
+        QUERY_VOLUME,
+        QUERY_SYNC_DELAY,
         # Live multiroom link: sent to the leader while it plays, naming the
         # member to link or unlink (verified on Loewe and Philips units).
         QUERY_REMOTE_LINK,
@@ -482,6 +493,27 @@ def volume_command(device_id: str, volume: int, internal: int) -> str:
     )
 
 
+def own_volume_command(volume: int) -> str:
+    """Set the volume (0 to 100) of the one speaker this is sent to (query 17)."""
+    if not 0 <= volume <= 100:
+        raise ValueError("a volume is 0 to 100")
+    body = _field("volume", volume) + _field("volumeinternal", volume)
+    return query_command(QUERY_VOLUME, f"<remotevolume>{body}</remotevolume>")
+
+
+# The range of the Play-Fi app's Sync Helper, in milliseconds.
+MAX_SYNC_DELAY = 1000
+
+
+def sync_delay_command(delay_ms: int) -> str:
+    """Set the extra audio delay of the speaker this is sent to (query 36)."""
+    if not 0 <= delay_ms <= MAX_SYNC_DELAY:
+        raise ValueError(f"a sync delay is 0 to {MAX_SYNC_DELAY} ms")
+    return query_command(
+        QUERY_SYNC_DELAY, f"<dspdelay>{_field('delayms', delay_ms)}</dspdelay>"
+    )
+
+
 def decode_frames(raw: bytes, key: bytes) -> list[str]:
     """Decrypt every ``<api>`` document in a reply that may hold several frames.
 
@@ -827,14 +859,22 @@ def playfi_id(udn: str | None) -> str | None:
     return tail if _PLAYFI_ID.fullmatch(tail) else None
 
 
-def group_command(query: int, device_id: str, name: str, *, leader: str = "") -> str:
-    """A saved speaker group document (8 add, 12 delete) for one member.
+def group_command(
+    query: int,
+    device_id: str,
+    name: str,
+    *,
+    leader: str = "",
+    old_name: str | None = None,
+) -> str:
+    """A saved speaker group document (8 add, 11 rename, 12 delete) for one member.
 
-    It goes to each member with that member's own Play-Fi id.
+    It goes to each member with that member's own Play-Fi id. Only a rename
+    passes ``old_name``; the other queries repeat the name.
     """
     body = (
         _field("name", name)
-        + _field("oldname", name)
+        + _field("oldname", name if old_name is None else old_name)
         + _field("channel", "")
         + _field("leader", leader)
     )
@@ -842,15 +882,21 @@ def group_command(query: int, device_id: str, name: str, *, leader: str = "") ->
 
 
 def service_group_command(
-    query: int, device_id: str, name: str, leader: str, members: list[str]
+    query: int,
+    device_id: str,
+    name: str,
+    leader: str,
+    members: list[str],
+    *,
+    old_name: str = "",
 ) -> str:
-    """A Spotify group document (18 add, 19 remove) for one member.
+    """A Spotify group document (18 add, 19 remove, 21 rename) for one member.
 
     Like :func:`group_command` it goes to each member, and lists all of them.
     """
     body = (
         _field("name", name)
-        + _field("oldname", "")
+        + _field("oldname", old_name)
         + _field("servicetype", SERVICE_TYPE_SPOTIFY)
         + _field("leaderid", leader)
         + "".join(_field(f"deviceid-{i:03d}", m) for i, m in enumerate(members))
@@ -1008,6 +1054,8 @@ class PlayFiState:
     paired: str | None = None
     # The capability mask (<redist>).
     capabilities: int | None = None
+    # The extra audio delay in ms that the app's Sync Helper sets.
+    sync_delay: int | None = None
     # Saved groups this speaker is in, each kind possibly several.
     groups: tuple[PlayFiGroup, ...] = ()
     spotify_groups: tuple[PlayFiGroup, ...] = ()
@@ -1129,6 +1177,7 @@ def parse_announce(xml: str | bytes) -> PlayFiState | None:
         linked=(_text(payload, "linked") or "").lower() or None,
         paired=_text(payload, "paired") or None,
         capabilities=_int(payload, "redist"),
+        sync_delay=_int(payload, "additionaldspdelay"),
         groups=tuple(
             g for node in payload.findall("group") if (g := _group(node, "leader"))
         ),

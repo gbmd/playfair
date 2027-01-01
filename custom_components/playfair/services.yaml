@@ -110,6 +110,26 @@ delete_group:
       default: false
       selector:
         boolean:
+rename_group:
+  target:
+    entity:
+      integration: playfair
+      domain: media_player
+  fields:
+    name:
+      required: true
+      example: "Downstairs"
+      selector:
+        text:
+    new_name:
+      required: true
+      example: "Ground floor"
+      selector:
+        text:
+    spotify:
+      default: false
+      selector:
+        boolean:
 create_stereo_pair:
   target:
     entity:

@@ -51,6 +51,9 @@ The integration also creates these entities:
   Spotify Connect and UPnP. Changing it renames the speaker itself, as the
   Play-Fi app does; the Home Assistant device keeps its own name. Spotify
   Connect detection follows the new name.
+- `number.loewe_klang_mr3_sync_delay`: extra audio delay in ms (0 to 1000), as
+  the app's Sync Helper sets it. Use it when one speaker plays ahead of the
+  others. Not verified on Loewe speakers yet.
 - Disabled by default: headphone/line input, crossover, and auto power (the
   speaker's auto standby setting, from its broadcast).
 

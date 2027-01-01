@@ -89,6 +89,11 @@
         }
       }
     },
+    "number": {
+      "sync_delay": {
+        "name": "Sync delay"
+      }
+    },
     "text": {
       "speaker_name": {
         "name": "Speaker name"
@@ -214,6 +219,24 @@
         "spotify": {
           "name": "Spotify group",
           "description": "Delete a Spotify group instead of a speaker group."
+        }
+      }
+    },
+    "rename_group": {
+      "name": "Rename group",
+      "description": "Renames a saved speaker group or Spotify group. Target any speaker of this integration; the group is found by its name.",
+      "fields": {
+        "name": {
+          "name": "Current name",
+          "description": "The group's name now."
+        },
+        "new_name": {
+          "name": "New name",
+          "description": "The name to give it."
+        },
+        "spotify": {
+          "name": "Spotify group",
+          "description": "Rename a Spotify group instead of a speaker group. Every member has to be set up here and online."
         }
       }
     },

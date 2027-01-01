@@ -34,6 +34,7 @@ PLATFORMS = [
     Platform.BUTTON,
     Platform.EVENT,
     Platform.MEDIA_PLAYER,
+    Platform.NUMBER,
     Platform.SENSOR,
     Platform.TEXT,
 ]

@@ -317,6 +317,99 @@ async def test_saving_a_group_again_leaves_unrelated_speakers_alone(
     assert set(sent) == {HOST, OTHER_HOST}
 
 
+# ---- renaming ----------------------------------------------------------------
+
+
+@pytest.fixture
+def renames():
+    """Record group renames as (host, document); ``fail`` holds hosts to refuse."""
+    from custom_components.playfair.playfi_client import PlayFiError
+
+    sent: list[tuple[str, str]] = []
+    fail: set[str] = set()
+
+    async def send(host, document, *, spotify):
+        assert ("<servicegroup>" in document) is spotify
+        sent.append((host, document))
+        if host in fail:
+            raise PlayFiError("speaker replied denied")
+
+    with patch("custom_components.playfair.media_player.async_rename_group", send):
+        yield SimpleNamespace(sent=sent, fail=fail)
+
+
+def _hold(entry, **groups) -> None:
+    """Make the real speaker announce these groups just now."""
+    coordinator = entry.runtime_data.coordinator
+    coordinator.data = replace_playfi(entry, **groups)
+    coordinator.playfi_seen = time.monotonic()
+
+
+async def test_rename_speaker_group_sends_one_11_to_the_leader(
+    hass: HomeAssistant, setup, renames
+) -> None:
+    _hold(setup, groups=(playfi.PlayFiGroup("Pair"),))
+    _other_entry(hass, groups=(playfi.PlayFiGroup("Pair", OTHER_ID),))
+    await _call(hass, "rename_group", name="Pair", new_name=" Up & down ")
+    assert renames.sent == [
+        (
+            OTHER_HOST,
+            f"<api><query>11</query><deviceid>{OTHER_ID}</deviceid><group>"
+            "<name>Up &amp; down</name><oldname>Pair</oldname><channel></channel>"
+            "<leader></leader></group></api>",
+        )
+    ]
+
+
+async def test_rename_spotify_group_reaches_every_member(
+    hass: HomeAssistant, setup, renames
+) -> None:
+    group = playfi.PlayFiGroup("Sp", LEADER_ID, (LEADER_ID, OTHER_ID))
+    _hold(setup, spotify_groups=(group,))
+    _other_entry(hass, spotify_groups=(group,))
+    await _call(hass, "rename_group", name="Sp", new_name="New", spotify=True)
+    assert [host for host, _ in renames.sent] == [HOST, OTHER_HOST]
+    for _, doc in renames.sent:
+        assert "<query>21</query>" in doc
+        assert "<name>New</name><oldname>Sp</oldname>" in doc
+        assert f"<deviceid-001>{OTHER_ID}</deviceid-001>" in doc
+
+
+async def test_failed_spotify_rename_is_undone(
+    hass: HomeAssistant, setup, renames
+) -> None:
+    from homeassistant.exceptions import HomeAssistantError
+
+    group = playfi.PlayFiGroup("Sp", LEADER_ID, (LEADER_ID, OTHER_ID))
+    _hold(setup, spotify_groups=(group,))
+    _other_entry(hass, spotify_groups=(group,))
+    renames.fail.add(OTHER_HOST)
+    with pytest.raises(HomeAssistantError, match="denied"):
+        await _call(hass, "rename_group", name="Sp", new_name="New", spotify=True)
+    assert [host for host, _ in renames.sent] == [HOST, OTHER_HOST, HOST]
+    assert "<name>Sp</name><oldname>New</oldname>" in renames.sent[-1][1]
+
+
+async def test_rename_group_validation(hass: HomeAssistant, setup, renames) -> None:
+    group = playfi.PlayFiGroup("Sp", LEADER_ID, (LEADER_ID, OTHER_ID))
+    _hold(
+        setup,
+        groups=(playfi.PlayFiGroup("A"), playfi.PlayFiGroup("B")),
+        spotify_groups=(group,),
+    )
+    for data, message in (
+        ({"name": "Nope", "new_name": "X"}, "No speaker reports"),
+        ({"name": "A", "new_name": "B"}, "already"),
+        ({"name": "A", "new_name": "x" * 64}, "at most"),
+        # A member that is not set up here would keep the old name.
+        ({"name": "Sp", "new_name": "X", "spotify": True}, OTHER_ID),
+    ):
+        with pytest.raises(ServiceValidationError, match=message):
+            await _call(hass, "rename_group", **data)
+    await _call(hass, "rename_group", name="A", new_name="A")
+    assert renames.sent == []
+
+
 # ---- stereo pairs and close zone ---------------------------------------------
 
 # Captured from the Play-Fi app pairing two Loewe mr3 units.

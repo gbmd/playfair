@@ -39,6 +39,7 @@ from pytest_homeassistant_custom_component.common import (
 from custom_components.playfair import playfi
 from custom_components.playfair.const import DOMAIN
 from custom_components.playfair.playfi import PlayFiState
+from custom_components.playfair.playfi_client import PlayFiError
 
 from .conftest import CAST_UUID, ENTITY_ID, HOST, UDN, FakePlayFiListener
 
@@ -176,9 +177,19 @@ async def test_volume_uses_cast_master(
     assert state.attributes[ATTR_MEDIA_VOLUME_MUTED] is True
 
 
-async def test_volume_falls_back_to_upnp(
-    hass: HomeAssistant, setup, speaker, cast
+async def test_volume_without_cast_uses_query_17(
+    hass: HomeAssistant, setup, speaker, cast, playfi_control
 ) -> None:
+    cast.instance.async_set_volume.return_value = False
+    await _call(hass, "volume_set", volume_level=0.2)
+    assert playfi_control.volumes == [(HOST, 20)]
+    assert speaker.actions() == []
+
+
+async def test_volume_falls_back_to_upnp(
+    hass: HomeAssistant, setup, speaker, cast, playfi_control
+) -> None:
+    playfi_control.volume_error = PlayFiError("speaker replied denied")
     cast.instance.async_set_volume.return_value = False
     cast.instance.push(connected=False)
     await hass.async_block_till_done()

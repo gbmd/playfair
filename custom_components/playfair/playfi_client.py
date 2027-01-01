@@ -314,6 +314,23 @@ async def async_send_volume(host: str, device_id: str, volume: int, internal: in
     )
 
 
+async def async_set_own_volume(host: str, volume: int) -> None:
+    """Set the volume (0 to 100) of the speaker at ``host`` (query 17)."""
+    await _async_command(host, playfi.own_volume_command(volume), "remote_volume")
+
+
+async def async_set_sync_delay(host: str, delay_ms: int) -> None:
+    """Set the extra audio delay of the speaker at ``host`` (query 36)."""
+    await _async_command(host, playfi.sync_delay_command(delay_ms), "dspdelay")
+
+
+async def async_rename_group(host: str, document: str, *, spotify: bool) -> None:
+    """Send a group rename (query 11, or 21 for a Spotify group)."""
+    await _async_command(
+        host, document, "service_group_rename" if spotify else "group_rename"
+    )
+
+
 async def async_play_preset(host: str, position: int) -> None:
     """Play the button preset at a 0-based position in store order (query 66).
 

@@ -38,7 +38,8 @@ data or transport controls for it, so there is nothing else to show or
 control; volume still works.
 
 Volume and mute work the same for every source: they use the Cast receiver's
-master volume, with UPnP as fallback. See [AirPlay](#airplay) and
+master volume. Without Cast, the volume is set over Play-Fi, then UPnP; mute
+falls back to UPnP. See [AirPlay](#airplay) and
 [Spotify Connect](#spotify-connect) for how those two work and what they need.
 
 ## AirPlay

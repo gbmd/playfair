@@ -70,10 +70,12 @@ from .playfi_client import (
     async_remote_link,
     async_remote_unlink,
     async_remove_stereo_pair,
+    async_rename_group,
     async_save_preset,
     async_send_group,
     async_send_transport,
     async_send_volume,
+    async_set_own_volume,
 )
 from .preset_sync import async_copy_presets
 from .spotify_context import SpotifyItem, now_playing, spotify_entities, spotify_uri
@@ -150,11 +152,13 @@ SERVICE_PLAYFI_DEBUG = "playfi_debug"
 SERVICE_SAVE_PRESET = "save_preset"
 SERVICE_CREATE_GROUP = "create_group"
 SERVICE_DELETE_GROUP = "delete_group"
+SERVICE_RENAME_GROUP = "rename_group"
 SERVICE_CREATE_STEREO_PAIR = "create_stereo_pair"
 SERVICE_REMOVE_STEREO_PAIR = "remove_stereo_pair"
 SERVICE_CLOSE_ZONE = "close_zone"
 ATTR_MEDIA = "media"
 ATTR_NAME = "name"
+ATTR_NEW_NAME = "new_name"
 ATTR_SLOT = "slot"
 ATTR_VOLUME = "volume"
 ATTR_SHUFFLE = "shuffle"
@@ -245,6 +249,17 @@ async def async_setup_entry(
             vol.Optional(ATTR_SPOTIFY, default=False): cv.boolean,
         },
         "async_delete_group",
+    )
+    platform.async_register_entity_service(
+        SERVICE_RENAME_GROUP,
+        {
+            vol.Required(ATTR_NAME): vol.All(cv.string, vol.Strip, vol.Length(min=1)),
+            vol.Required(ATTR_NEW_NAME): vol.All(
+                cv.string, vol.Strip, vol.Length(min=1)
+            ),
+            vol.Optional(ATTR_SPOTIFY, default=False): cv.boolean,
+        },
+        "async_rename_group",
     )
     stereo_pair_schema = {
         vol.Required(ATTR_NAME): vol.All(cv.string, vol.Strip, vol.Length(min=1)),
@@ -948,6 +963,18 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
                     self._label,
                     exc_info=True,
                 )
+        else:
+            # The UPnP volume is per session too and ignored while idle; query
+            # 17 sets the speaker's own volume.
+            try:
+                await async_set_own_volume(self._rt.speaker.host, round(volume * 100))
+                return
+            except PlayFiError:
+                _LOGGER.debug(
+                    "%s: query 17 failed, falling back to UPnP",
+                    self._label,
+                    exc_info=True,
+                )
         await self._rt.speaker.async_set_volume(round(volume * 100))
 
     @_command
@@ -1565,6 +1592,95 @@ class PlayfairMediaPlayer(CoordinatorEntity[PlayfairCoordinator], MediaPlayerEnt
                     playfi.QUERY_GROUP_DELETE, device_id, name
                 )
             await self._send_group(rt, document, spotify)
+
+    async def async_rename_group(
+        self, name: str, new_name: str, spotify: bool = False
+    ) -> None:
+        """Rename a saved group, as the Play-Fi app does.
+
+        A speaker group takes one document to one member (query 11), and the
+        speakers pass it on. A Spotify group takes one to every member (21).
+        """
+        if len(new_name) > playfi.MAX_NAME_LENGTH:
+            raise ServiceValidationError(
+                f"Group names can have at most {playfi.MAX_NAME_LENGTH} characters"
+            )
+        if new_name == name:
+            return
+        kind = "Spotify group" if spotify else "speaker group"
+        found: list[tuple[PlayfairRuntimeData, playfi.PlayFiGroup]] = []
+        for rt in self._loaded_speakers():
+            if (pf := self._announce(rt)) is None:
+                continue
+            for group in pf.spotify_groups if spotify else pf.groups:
+                if group.name == new_name:
+                    raise ServiceValidationError(
+                        f"There is already a {kind} named {new_name!r}"
+                    )
+                if group.name == name:
+                    found.append((rt, group))
+        if not found:
+            raise ServiceValidationError(f"No speaker reports a {kind} named {name!r}")
+        leader = next((g.leader for _, g in found if g.leader), None)
+        if not spotify:
+            target = next(
+                (rt for rt, _ in found if self._group_id(rt) == leader), found[0][0]
+            )
+            await self._send_group_rename(
+                target,
+                playfi.group_command(
+                    playfi.QUERY_GROUP_RENAME, self._group_id(target), new_name,
+                    old_name=name,
+                ),
+                spotify=False,
+            )
+            return
+
+        holders = {self._group_id(rt): rt for rt, _ in found}
+        leader = leader or next(iter(holders))
+        ids = list(
+            dict.fromkeys([leader, *(m for _, g in found for m in g.members), *holders])
+        )
+        # A member left out would keep the old name and split the group.
+        if missing := [device_id for device_id in ids if device_id not in holders]:
+            raise ServiceValidationError(
+                f"Not every member of {name!r} is set up here and online "
+                f"(missing: {', '.join(missing)}), so it cannot be renamed"
+            )
+
+        def document(device_id: str, to: str, old: str) -> str:
+            return playfi.service_group_command(
+                playfi.QUERY_SERVICE_GROUP_RENAME, device_id, to, leader, ids,
+                old_name=old,
+            )
+
+        done: list[str] = []
+        for device_id in ids:
+            try:
+                await self._send_group_rename(
+                    holders[device_id], document(device_id, new_name, name), spotify=True
+                )
+            except HomeAssistantError as err:
+                message = str(err)
+                for renamed in done:
+                    try:
+                        await self._send_group_rename(
+                            holders[renamed], document(renamed, name, new_name),
+                            spotify=True,
+                        )
+                    except HomeAssistantError as undo_err:
+                        message += f"; undoing it failed too ({undo_err})"
+                raise HomeAssistantError(message) from err
+            done.append(device_id)
+
+    @staticmethod
+    async def _send_group_rename(
+        rt: PlayfairRuntimeData, document: str, *, spotify: bool
+    ) -> None:
+        try:
+            await async_rename_group(rt.speaker.host, document, spotify=spotify)
+        except PlayFiError as err:
+            raise HomeAssistantError(f"{rt.device.name}: {err}") from err
 
     def _stereo_pair(
         self, name: str, right: str

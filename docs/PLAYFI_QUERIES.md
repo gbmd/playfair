@@ -4,8 +4,8 @@ Reference for the `<query>` IDs the speaker's control port (TCP 10113) accepts.
 Framing and cipher are in [PLAYFI_CONTROL.md](PLAYFI_CONTROL.md); this file
 describes what each ID does and what it returns.
 
-The integration uses 23 (rename), 31 (transport, including shuffle and repeat), 56
-(volume), 60, 61 and 66 (read, write and play presets), 8 and 12 (save and
+The integration uses 23 (rename), 31 (transport, including shuffle and repeat), 17 and 56
+(volume), 36 (sync delay), 11 and 21 (rename groups), 60, 61 and 66 (read, write and play presets), 8 and 12 (save and
 delete speaker groups), 18 and 19 (save and remove Spotify groups), 32 and 33
 (live multiroom link and unlink) and the
 reads 1, 37, 71 and 80. Everything else is documented for completeness. The integration
@@ -56,6 +56,10 @@ Treat every **Ack** row as a possible write.
 | 12 | `group_delete` | Write | Delete a saved speaker group. See [Grouping and multichannel](#grouping-and-multichannel). |
 | 18 | `service_group_add` | Write | Save a Spotify group. |
 | 19 | `service_group_remove` | Write | Remove a Spotify group. |
+| 11 | `group_rename` | Write | Rename a saved speaker group. Not verified on Loewe yet, see [Renaming groups](#renaming-groups). |
+| 21 | `service_group_rename` | Write | Rename a Spotify group. Not verified on Loewe yet, see [Renaming groups](#renaming-groups). |
+| 17 | `remote_volume` | Write | The volume of the speaker it is sent to, 0 to 100: `<remotevolume><volume>N</volume><volumeinternal>N</volumeinternal></remotevolume>`. Used when Cast does not take the volume, before UPnP. Reported by [ha-playfi](https://github.com/ak111pro/ha-playfi), not verified on Loewe yet. |
+| 36 | `dspdelay` | Write | Extra audio delay in ms, the app's Sync Helper (0 to 1000): `<dspdelay><delayms>N</delayms></dspdelay>`. The broadcast reports it as `<additionaldspdelay>`. Reported by [ha-playfi](https://github.com/ak111pro/ha-playfi), not verified on Loewe yet. |
 | 32 | `remotelink` | Write | Link a member to the playing leader. See [Live multiroom link](#live-multiroom-link). |
 | 33 | `remoteunlink` | Write | Unlink a member from its leader. |
 | 23 | `change_name` | Write | Rename the speaker. See [Identity and network](#identity-and-network). |
@@ -95,7 +99,7 @@ The UPnP `ListPresets` and `SelectPreset` actions are reported to return 501 (se
 | 8 | `group_add_device` | Write |
 | 9 | `group_remove_device` | Write |
 | 10 | `group_edit_device` | Ack |
-| 11 | — | Ack, no reply |
+| 11 | `group_rename` | Write. No reply to a bare query, see [Renaming groups](#renaming-groups) |
 | 12 | `group_delete` | Write. Deletes a saved speaker group (verified) |
 | 13 | `add_multichannel` | Write. Creates a stereo pair (verified, see [Stereo pairs](#stereo-pairs)) |
 | 14 | `remove_multichannel` | Write. Removes a stereo pair (verified) |
@@ -152,6 +156,17 @@ removing it from the speakers that left. Spotify keeps the old line-up until
 the group is cast to again from the Spotify app; after that, new members join.
 Starting the group from Home Assistant (`select_source` on the Spotify media
 player) linked only the first new member in testing.
+
+### Renaming groups
+
+Reported by [ha-playfi](https://github.com/ak111pro/ha-playfi) from captures of the Play-Fi app, and not verified on Loewe
+speakers yet:
+
+- **Speaker group:** one 11 to one member, which passes it on. It is the
+  document of 8 with the new `<name>`, the current name in `<oldname>`, and an
+  empty `<channel>` and `<leader>`.
+- **Spotify group:** 21 to every member. It is the document of 18 with the new
+  `<name>` and the current name in `<oldname>`.
 
 ### Stereo pairs
 
@@ -280,7 +295,6 @@ preset, not the live group.
 | --- | --- | --- | --- |
 | 24 | `rcn` and `dspdelay` | **Write; disruptive** | Rear-channel wireless link (RCN) configuration. The document carries `<rcn>` with `ssid`, `security`, `password`, `channel`, `timeout` and `latency`. The reply also reports the current DSP delay, which is model specific (10 on mr1, 74 on mr5, 107 on mr3). A bare query can end the active session and take the UPnP renderer down until a power cycle. Do not send it. |
 | 25 to 27, 75, 77, 78 | `rcn` | Ack | RCN distance, level, `htenable` and `channelbitmask` variants. |
-| 36 | `dspdelay` | Ack | `<dspdelay><delayms>N</delayms></dspdelay>`. |
 | 67 | `multichanneldelay` | Ack | `<multichanneldelay>` with `deviceid`, `channel` and `delayms`. |
 | 69 | `audiochannel_configuration` | **Read** on mr3, **disruptive** on mr1 and mr5 | Replies `<configuration>N</configuration>` and `<result>`. On mr1 and mr5 it timed out and the speaker closed every port for a few minutes. Do not send it to mr1 or mr5. |
 | 70 | `set_crossover` | Ack | `<set_crossover>N</set_crossover>`. |
@@ -303,6 +317,17 @@ value is not validated), and 37 kept reading `AUX`. Afterwards the speaker's
 light showed the line-in share state, so one of these starts sharing; which
 one, and which stops it, is not yet known. A bare 38 replied `denied`.
 
+[ha-playfi](https://github.com/ak111pro/ha-playfi) reports the whole sequence working with a Philips TV as the source. All
+of it goes to the source speaker:
+
+1. 39 with the source's id and the input's name (`AndroidTV` on that TV).
+2. 34 with an empty `<input>`, once for every member and once for the source.
+3. To stop, 3 with `<source>remoteclose</source>`. For about 6 seconds after
+   that, a new share is refused with `denied-cleanup`.
+
+This is not verified on Loewe yet and the integration does not use it.
+[`scripts/probe_playfi.py`](../scripts/probe_playfi.py) tries it on a speaker.
+
 A speaker sharing its line-in, as the leader of a live group, announces
 `pstate` 1 (playing), status `paired` with `<paired>` `0.0.0.0` (the same value
 as AirPlay), and no `<metadata>` block and no `msource`; members carry its id
@@ -318,7 +343,6 @@ TAW6505 member). AirPlay is told apart by its `msource` `airplay_media`.
 | 23 | `change_name` | Write | Renames the speaker. The document is `<api><query>23</query><application><name>NAME</name><sessionid>0</sessionid></application></api>`; the reply element is `change_name`. The handler always replies `granted` without checking the result. |
 | 74 | `networkqualitysettingresponse` | Ack | `<networkqualitysetting>N</networkqualitysetting>`. |
 | 73 | `connection_enable` | Ack | `<connectionenable>N</connectionenable>`. |
-| 17 | `remote_volume` | Ack | `<remotevolume>VALUE</remotevolume>`. |
 | 28 | `powermode` | Ack, possibly disruptive | `<powermode>N</powermode>`. |
 | 22 | `stop_redist` | Write | Bare `<api><query>22</query></api>`, replies `granted`. This is the Play-Fi app's **Close zone**: the speaker ends its session, its live group is dissolved and the speakers go idle (captured from the app and seen on Loewe mr3). |
 

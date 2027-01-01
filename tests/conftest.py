@@ -253,6 +253,8 @@ class FakePlayFiControl:
         self.saved: list[tuple[str, list[tuple[str, str]]]] = []
         self.save_error: Exception | None = None
         self.session_state = "paired"
+        self.volumes: list[tuple[str, int]] = []
+        self.volume_error: Exception | None = None
         self.info_reads = 0
         self.preset_reads = 0
 
@@ -275,6 +277,11 @@ class FakePlayFiControl:
         if self.save_error:
             raise self.save_error
         self.saved.append((host, fields))
+
+    async def set_own_volume(self, host: str, volume: int) -> None:
+        if self.volume_error:
+            raise self.volume_error
+        self.volumes.append((host, volume))
 
     async def get_session_state(self, host: str) -> str:
         return self.session_state
@@ -308,6 +315,10 @@ def playfi_control():
         patch(
             "custom_components.playfair.media_player.async_get_session_state",
             side_effect=fake.get_session_state,
+        ),
+        patch(
+            "custom_components.playfair.media_player.async_set_own_volume",
+            side_effect=fake.set_own_volume,
         ),
         patch("custom_components.playfair.media_player.PRESET_START_CHECK", 0),
     ):

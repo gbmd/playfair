@@ -97,6 +97,20 @@ data:
 the copies the Play-Fi app leaves on members. Each speaker's `playfi_groups`
 and `spotify_groups` attributes show which groups it holds.
 
+`rename_group` gives a saved group another name. Every member of a Spotify
+group has to be set up in Home Assistant and online, because each one keeps the
+name itself. Not verified on Loewe speakers yet.
+
+```yaml
+action: playfair.rename_group
+target:
+  entity_id: media_player.living_room
+data:
+  name: Downstairs
+  new_name: Ground floor
+  spotify: true
+```
+
 To change who is in a Spotify group, run `create_group` again with the new
 list; speakers left out are removed from it. Then cast to the group again
 **from the Spotify app**. Spotify keeps the old line-up until you do, and

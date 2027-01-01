@@ -22,10 +22,12 @@
   does not advertise those toggles for a Spotify Connect session, so the
   member entity has no shuffle or repeat state to read. The commands still
   work; they go to the leader.
-- **Zones**, **input switching** and **EQ** have no usable local API, so they
-  are not supported.
+- **Zones**, **input switching** and **EQ** are not supported. Sharing a
+  line-in to other speakers may be possible, see
+  [Control queries](PLAYFI_QUERIES.md#audio-settings).
 - **Shuffle and repeat** for Spotify Connect and other Play-Fi services only
   appear when the speaker advertises those controls for the session.
 - **UPnP volume** on this firmware is a per-session DLNA value that the speaker
   may ignore. Volume and mute therefore go through Cast whenever it is
-  connected.
+  connected. Without Cast, the volume is set over Play-Fi, and UPnP is the last
+  resort.
