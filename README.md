@@ -74,6 +74,11 @@ discovery of other brands, address changes and duplicate Cast or DLNA entries.
 - [lassi](https://github.com/lassihi)
 - [gbmd](https://github.com/gbmd)
 
+Thanks to [ak111pro](https://github.com/ak111pro), whose
+[ha-playfi](https://github.com/ak111pro/ha-playfi) worked out the Play-Fi
+queries behind line-in sharing, sync delay, per-speaker volume, renaming groups,
+and renaming and swapping stereo pairs.
+
 ## License
 
 [MIT](LICENSE). Based on
