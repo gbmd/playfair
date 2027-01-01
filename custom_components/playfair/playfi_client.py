@@ -214,7 +214,8 @@ async def async_debug_command(host: str, document: str) -> list[str]:
     if not playfi.debug_document_ok(document):
         raise PlayFiError(
             "only one <api> document with a status, volume, group or link query "
-            "(1, 8, 9, 10, 17, 32, 33)"
+            "(1, 8, 9, 10, 17, 32, 33), or a playback handover (50) that names "
+            "its <primarydeviceid>"
         )
     return await _async_send(host, document, read_all=True)
 

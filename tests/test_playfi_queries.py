@@ -350,6 +350,12 @@ def test_debug_allows_only_the_listed_queries() -> None:
 
     assert playfi.debug_document_ok("<api><query>1</query></api>")
     assert not playfi.debug_document_ok("<api><query>24</query></api>")
+    sling = "<api><query>50</query><slingplayback>{}</slingplayback></api>"
+    primary = "<primarydeviceid>0a1b2c3d4e5f</primarydeviceid>"
+    assert playfi.debug_document_ok(sling.format(primary))
+    for body in ("", "<primarydeviceid></primarydeviceid>", "<primarydeviceid>all</primarydeviceid>"):
+        assert not playfi.debug_document_ok(sling.format(body))
+    assert not playfi.debug_document_ok("<api><query>50</query></api>")
     assert not playfi.debug_document_ok(
         "<api><phoruslink><event><type>x</type><payload/></event></phoruslink></api>"
     )

@@ -67,6 +67,9 @@ QUERY_VOLUME = 17
 QUERY_SYNC_DELAY = 36
 QUERY_REMOTE_LINK = 32
 QUERY_REMOTE_UNLINK = 33
+# "Playback handover" in the Play-Fi app: a now-playing record with a primary
+# speaker and the ones linked to it. What a speaker does with it is unknown.
+QUERY_SLING_PLAYBACK = 50
 # The Play-Fi app's "Close zone": the speaker ends its session (stop_redist).
 QUERY_CLOSE_ZONE = 22
 # Line-in sharing: 39 opens the source's input, 34 adds a speaker, and 3 ends
@@ -81,7 +84,8 @@ SERVICE_TYPE_SPOTIFY = "servicetype-spotify-connect"
 CAPABILITY_SLEEP_MODE = 37
 CAPABILITY_SLEEP_MODE_ON = 38
 # What the debug action may send: the status read and the volume, group and
-# link queries under investigation. Nothing known to disrupt a speaker (24, 76).
+# link queries under investigation, and the playback handover if it names a
+# primary speaker. Nothing known to disrupt a speaker (24, 76).
 DEBUG_QUERIES = frozenset(
     {
         QUERY_STATUS,
@@ -91,6 +95,7 @@ DEBUG_QUERIES = frozenset(
         QUERY_VOLUME,
         QUERY_REMOTE_LINK,
         QUERY_REMOTE_UNLINK,
+        QUERY_SLING_PLAYBACK,
     }
 )
 # Only these queries are ever sent. Every one of them is verified on hardware as
@@ -1524,6 +1529,10 @@ def debug_query_id(document: str) -> int | None:
         query = int((queries[0].text or "").strip())
     except ValueError:
         return None
+    if query == QUERY_SLING_PLAYBACK:
+        primary = root.findtext("slingplayback/primarydeviceid") or ""
+        if not re.fullmatch(r"[0-9a-f]{12}", primary):
+            return None
     return query if query in DEBUG_QUERIES else None
 
 

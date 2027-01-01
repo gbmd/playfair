@@ -188,11 +188,11 @@
     },
     "playfi_debug": {
       "name": "Play-Fi debug query",
-      "description": "For protocol investigation: sends one Play-Fi query to the speaker and returns its reply. Allowed: the status query (1), the group queries (8, 9, 10), the volume query (17) and the link queries (32, 33).",
+      "description": "For protocol investigation: sends one Play-Fi query to the speaker and returns its reply. Allowed: the status query (1), the group queries (8, 9, 10), the volume query (17), the link queries (32, 33) and the untested playback handover (50).",
       "fields": {
         "document": {
           "name": "Document",
-          "description": "One Play-Fi API document containing a single query: 1, 8, 9, 10, 17, 32 or 33."
+          "description": "One Play-Fi API document containing a single query: 1, 8, 9, 10, 17, 32, 33 or 50."
         }
       }
     },

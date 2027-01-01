@@ -12,7 +12,8 @@ delete speaker groups), 18 and 19 (save and remove Spotify groups), 32 and 33
 reads 1, 37, 71 and 80. Everything else is documented for completeness. The integration
 refuses to build any other query (`playfi.SAFE_QUERIES`). The one exception is
 the `playfi_debug` action, which sends a hand-written status, volume, group or
-link query (1, 8, 9, 10, 17, 32 or 33) and can change stored groups.
+link query (1, 8, 9, 10, 17, 32 or 33), or a playback handover (50), and can
+change stored groups.
 
 ## Request and reply shape
 
