@@ -928,6 +928,8 @@ UNGROUPABLE_SESSIONS = {
 }
 # <paired> of an AirPlay session, and also of a line-in share.
 PAIRED_AIRPLAY_OR_LINE_IN = "0.0.0.0"
+# <paired> of a line-in share started with queries 39 and 34.
+PAIRED_LINE_IN = "888.888.888.888"
 
 
 def is_line_in_share(state: PlayFiState, *, airplay_active: bool = False) -> bool:
@@ -944,6 +946,8 @@ def is_line_in_share(state: PlayFiState, *, airplay_active: bool = False) -> boo
     Pass the state the coordinator keeps, not every frame: it holds on to the
     last full AirPlay announce through such a frame.
     """
+    if state.paired == PAIRED_LINE_IN:
+        return state.pstate in (PSTATE_PLAYING, PSTATE_PAUSED)
     return (
         state.paired == PAIRED_AIRPLAY_OR_LINE_IN
         and state.pstate in (PSTATE_PLAYING, PSTATE_PAUSED)
@@ -1314,7 +1318,8 @@ def parse_announce(xml: str | bytes) -> PlayFiState | None:
         controls=controls,
         selected=selected,
     )
-    if meta is not None:
+    # A line-in share repeats the metadata of whatever played before it.
+    if meta is not None and state.paired != PAIRED_LINE_IN:
         state.metadata_reported = True
         state.source = _text(meta, "msource")
         state.artist = _text(meta, "artist")

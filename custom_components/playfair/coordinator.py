@@ -20,12 +20,14 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .cast import CastBridge, CastSnapshot
 from .const import DOMAIN, SCAN_INTERVAL
 from .playfi import (
+    PAIRED_LINE_IN,
     SESSION_PRESET,
     PlayFiInfo,
     PlayFiState,
     Preset,
     SessionSnapshot,
     match_preset,
+    playfi_id,
     session_start,
 )
 from .playfi_client import PlayFiError, async_get_info, async_get_presets
@@ -491,6 +493,7 @@ class PlayfairCoordinator(DataUpdateCoordinator[PlayfairState]):
         """Handle a decoded Play-Fi announce broadcast from the listener."""
         now = time.monotonic()
         self.playfi_seen = now
+        state = self._with_share_leader(state)
         if state.metadata_reported:
             self._playfi_metadata_seen = now
             self._check_session_start(state)
@@ -498,7 +501,7 @@ class PlayfairCoordinator(DataUpdateCoordinator[PlayfairState]):
             # A speaker idle since startup sends only status frames. That is
             # a baseline too, or its first session would go unreported.
             self._session = SessionSnapshot(None, False, None, None, None)
-        if not state.metadata_reported and (
+        if not state.metadata_reported and state.paired != PAIRED_LINE_IN and (
             self._playfi is not None
             and self._playfi.metadata_reported
             and now - self._playfi_metadata_seen < PLAYFI_METADATA_GRACE
@@ -515,6 +518,20 @@ class PlayfairCoordinator(DataUpdateCoordinator[PlayfairState]):
             # would also mark the speaker reachable on a frame anyone can forge.
             self.data = replace(self.data, playfi=state)
             self.async_update_listeners()
+
+    def _with_share_leader(self, state: PlayFiState) -> PlayFiState:
+        """Name the speaker whose line-in this one plays as its leader.
+
+        In a share started with queries 39 and 34, a follower leaves
+        ``<linked>`` empty and announces the source's IP in ``<paired>``. A
+        phone's IP there matches no speaker.
+        """
+        if state.linked or not state.paired:
+            return state
+        for rt in loaded_speakers(self.hass):
+            if rt.coordinator is not self and rt.speaker.host == state.paired:
+                return replace(state, linked=playfi_id(rt.device.udn))
+        return state
 
     @property
     def live_playfi(self) -> PlayFiState | None:

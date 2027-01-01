@@ -318,6 +318,30 @@ async def test_share_validation(
     assert share[0] == []
 
 
+async def test_share_is_a_live_group(
+    hass: HomeAssistant, two_speakers  # noqa: F811
+) -> None:
+    """As a Loewe mr3 and mr1 broadcast it: stale track, and the source's IP."""
+    source = playfi.parse_announce(
+        f"<api><phoruslink><event><payload><deviceid>{LEADER_ID}</deviceid>"
+        "<extin>AUX</extin><metadata><trackname>Old</trackname>"
+        "<msource>spotify_media</msource></metadata><paired>888.888.888.888</paired>"
+        "<linked></linked><pstate>1</pstate><volume>17</volume></payload></event>"
+        "</phoruslink></api>"
+    )
+    FakePlayFiListener.by_host[HOST].push(source)
+    await _push(hass, OTHER_HOST, pstate=0, paired=HOST, volume=25)
+    state = hass.states.get(ENTITY_ID)
+    assert state.state == "playing"
+    assert state.attributes["source"] == "Line in"
+    assert state.attributes.get("media_title") != "Old"
+    member = hass.states.get(OTHER_ENTITY)
+    assert member.attributes["group_members"] == [ENTITY_ID, OTHER_ENTITY]
+    assert member.state == "playing"
+    await _tick(hass)
+    assert hass.states.get(GROUP_VOLUME).state == "17"
+
+
 # ---- group volume ------------------------------------------------------------
 
 
